@@ -108,8 +108,8 @@ terraform {
 }
 ```
 
-The SDKs' `DefaultAzureCredential` and `ManagedIdentityCredential` find the managed identity,
-and `AZURE_SUBSCRIPTION_ID` holds the first subscription.
+The SDKs' `DefaultAzureCredential` and `ManagedIdentityCredential` find the managed identity on
+their own, and `AZURE_SUBSCRIPTION_ID` holds the first subscription.
 
 A token that code in the env gets (from `az account get-access-token`, the SDKs or IMDS) is a
 placeholder. It carries the real token's header and the claims tools read (audience, issuer,

@@ -24,7 +24,7 @@ model = "qwen3-coder"
 ```
 
 `context` is the context window the server reported for the model you picked. If the server
-reported none, write it yourself, because some agents can't find it out any other way
+reported none, write it yourself for the agents that can't find it out any other way
 ([Claude Code](../agents.md#model-servers) among them).
 
 A model server is a [server](servers.md) like any other. The gate opens only its inference

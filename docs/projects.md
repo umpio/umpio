@@ -47,10 +47,10 @@ A `umpio.toml` can hold the keys that the `umpio.toml` column of [where each key
 goes](configuration.md#where-each-key-goes) marks, and the team's remotes
 ([below](#several-repositories)). It can only ask in `[needs]` for settings that belong to each
 developer, such as credentials, secrets, mutes, `[egress]` or `[workspace]`, and for some it
-can't ask at all. Its rules and install hosts pass the same checks as the sandbox's requests,
-so they can't use `*`, multi-tenant wildcards or private addresses. The env's own file wins
-over the `umpio.toml`, which wins over `config.toml`, and the project's version files win over
-its `[install.tools]`.
+can't ask at all. Its rules and install hosts apply without a question, so they pass stricter
+checks than the sandbox's requests and can't use `*`, multi-tenant wildcards, address ranges or
+hosts on your network or VPN. The env's own file wins over the `umpio.toml`, which wins over
+`config.toml`, and the project's version files win over its `[install.tools]`.
 
 Once a developer has accepted the file, the first `up` asks for whatever `[needs]` names and
 the env lacks, with what the team knows already filled in, and writes the answers in the

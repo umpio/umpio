@@ -119,13 +119,13 @@ env's repositories and permissions.
 
 On a credentialed host and port (80 and 443 count as one), the gate strips any credential the
 client sent, so a dependency carrying an attacker's token can't use it there. It strips the
-usual auth headers and token parameters, and those its own credentials use, in any spelling.
-The gate adds a credential only over TLS, except to a server on this machine, and only on the
-port, methods and paths that the credential's own rules allow, or on every port of its host for
-a `[credentials.custom]`. A wider rule lets more requests through, but without the credential.
-No request carries two credentials. A response is refused if its headers or the start of its
-body carry back a credential the gate placed, and from a JSON body the gate removes the fields
-that echo it.
+usual auth headers and token parameters, and those its own credentials use, in any spelling. The
+gate adds a credential only over TLS, except to a server on this machine, and only on the
+methods and paths that the credential's own rules allow. It adds it on that rule's port too,
+except for a `[credentials.custom]`, which goes on every port of its host. A wider rule lets
+more requests through, but without the credential. No request carries two credentials. A
+response is refused if its headers or the start of its body carry back a credential the gate
+placed, and from a JSON body the gate removes the fields that echo it.
 
 ### Secrets inside the sandbox
 
@@ -386,7 +386,7 @@ approval may narrow a request but never make it wider than asked. Approving show
 file, or an address on your network or VPN without asking for
 [private access](#private-access). An approval may open more than it names: a preset request
 opens all of that preset's hosts, an install request runs install scripts as root, and a
-toolchain's backend (`npm:`, `cargo:`, `ubi:`) may install anyone's code, as the request says.
+toolchain's backend (`npm:`, `cargo:`, `ubi:`) may install anyone's code, and the request says so.
 
 ### Installs
 

@@ -165,8 +165,8 @@
           <p>
             <code>umpio init --mount</code> mounts the env's folder at <code>/workspace</code>
             instead of copying it in. <code>umpio up</code> mounts the folder before the dev
-            container starts and waits for the mount, so <code>umpio pull</code> has nothing to
-            do.
+            container starts and waits for the mount. With the folder mounted,
+            <code>umpio pull</code> has nothing to do.
           </p>
           <pre><code>$ umpio init ~/dev/site --mount</code></pre>
           <p class="caution">

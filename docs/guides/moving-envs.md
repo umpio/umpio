@@ -22,7 +22,7 @@ env first, so an env set to pull when it stops
 export exits with 75 when that pull left something out.
 
 A secret that the source build keeps in the keychain (`keyring:umpio-dev/…`) keeps working
-until `umpio-dev uninstall` removes it. To keep using it after that, remove the credential from
+until `umpio-dev uninstall` removes it. To keep it, remove the credential from
 the env's file (`umpio edit -e infra`), and `umpio up` asks for it again.
 
 ## To another machine

@@ -32,8 +32,8 @@ denied on purpose, and what is verified. The profiles are data in
 install. Then umpio sets the agent up for the sandbox:
 
 - The agent's user-level instructions become a link to the briefing (`/opt/umpio/AGENTS.md`),
-  which tells the agent that egress is filtered and how to ask you for access. A file of yours
-  at that path gets a line pointing at the briefing instead.
+  which tells the agent that egress is filtered and how to ask you for access. If you already
+  have a user-level instructions file, it gets a line pointing at the briefing instead.
 - The sandbox MCP server (`sandbox mcp`) is registered with the agent, which reads the policy
   and files access requests through it.
 - Variables turn off the agent's auto-update and telemetry, where it has them.
@@ -94,7 +94,7 @@ Without a terminal (`init --yes`, a script, the UI), an agent with no credential
 | `copilot`     | `api.githubcopilot.com` and its `individual`, `business`, `enterprise` hosts; `api.github.com` `/copilot_internal/**`, `/user` | `token`                                | github.com/settings/personal-access-tokens (fine-grained, Copilot Requests)           |
 | `antigravity` | none: sign-in only                                                                                                             | login inside                           | a Google account                                                                      |
 
-The gate refuses these endpoints on purpose:
+The gate refuses these endpoints and requests on purpose:
 
 - `anthropic`: files, message batches, organization admin, skills, and managed agents (agents,
   sessions, environments, vaults, deployments, memory stores).
