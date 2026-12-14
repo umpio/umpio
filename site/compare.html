@@ -78,7 +78,7 @@
           This page puts umpio next to the two usual ways of giving a project its own dev
           environment: Dev Containers, which run locally, and GitHub Codespaces, which runs in
           GitHub's cloud. The table shows what each one puts between the project's code and the
-          host, and what still gets through. Every cell comes from the tool's own
+          host, and what still gets through. Every cell comes from each tool's
           documentation, which I last checked on 14 December 2026.
         </p>
 
@@ -281,7 +281,7 @@
 
         <h2 id="measured">Measured on a MacBook</h2>
         <p>
-          I timed umpio's own repository, a Rust workspace with a SvelteKit UI, on an M4 Pro
+          I timed the umpio repository, a Rust workspace with a SvelteKit UI, on an M4 Pro
           MacBook. umpio 0.9.2 ran on Apple's <code>container</code> and on podman, and Dev
           Containers (version 0.92 of its CLI) ran on Colima, a Docker VM much like Docker
           Desktop's. Every setup got 5 CPUs and at least 8 GB of memory. Times are in seconds, and
