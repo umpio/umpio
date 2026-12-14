@@ -78,7 +78,7 @@
           This page puts umpio next to the two usual ways of giving a project its own dev
           environment: Dev Containers, which run locally, and GitHub Codespaces, which runs in
           GitHub's cloud. The table shows what each one puts between the project's code and the
-          developer's machine, and what still gets through. Every cell comes from the tool's own
+          host, and what still gets through. Every cell comes from the tool's own
           documentation, which I last checked on 14 December 2026.
         </p>
 
@@ -117,8 +117,8 @@
               <tr>
                 <td>Project files</td>
                 <td data-l="umpio">
-                  copied in, changes reviewed file by file on <code>umpio pull</code>; two-way
-                  mount optional
+                  copied in, changes reviewed file by file on <code>umpio pull</code>; or
+                  mounted two-way if you choose
                 </td>
                 <td data-l="Dev Containers">two-way bind mount, or a clone in a volume</td>
                 <td data-l="Codespaces">
@@ -151,10 +151,10 @@
               <tr>
                 <td>Access requests</td>
                 <td data-l="umpio">
-                  hosts, installs and variables, approved in the terminal or the UI
+                  hosts, installs and variables, which you approve in the terminal or the UI
                 </td>
                 <td data-l="Dev Containers">none, the network is open</td>
-                <td data-l="Codespaces">extra repositories, approved at creation</td>
+                <td data-l="Codespaces">extra repositories, which you approve at creation</td>
               </tr>
               <tr>
                 <td>Root</td>
@@ -208,26 +208,26 @@
 
         <h2 id="dependency">What a bad dependency gets</h2>
         <p>
-          Suppose a dependency ships a malicious install script. It runs inside the environment
-          as the developer's user, and this is what it can reach in each one.
+          Say a package you install has a malicious install script. It runs inside the
+          environment, and this is what it can reach in each one.
         </p>
         <ul class="know">
           <li>
-            <strong>Dev Containers:</strong> it can write to the project folder, and the changes
-            land on the host straight away. Through the forwarded SSH agent it reaches every
-            repository the developer's key opens, it can read the git credentials, and the open
-            internet lets it send them anywhere.
+            <strong>Dev Containers:</strong> it can write to the project folder, and the writes
+            land on the host straight away. The forwarded SSH agent opens every repository that
+            key can open, the host's git credentials are readable, and the open internet carries
+            them anywhere.
           </li>
           <li>
-            <strong>Codespaces:</strong> it gets the repository's token, which can write
-            wherever the developer can, along with the Codespaces secrets, and the internet is
-            open. The developer's own machine is out of its reach.
+            <strong>Codespaces:</strong> it gets the codespace's GitHub token for the
+            repository and the Codespaces secrets, and the internet is open. Nothing on the
+            local machine is within its reach.
           </li>
           <li>
             <strong>umpio:</strong> it gets a copy of the project and placeholders instead of
-            tokens, and it can reach only the hosts the env's rules allow, down to method and path.
-            Every other host it tries shows up in the UI and in <code>umpio egress</code>, and
-            nothing in the project folder changes until a pull.
+            credentials, and it can reach only the hosts the env's rules allow, down to method and
+            path. Every other host it tries shows up in the UI and in <code>umpio egress</code>,
+            and nothing in the project folder changes until you pull.
           </li>
         </ul>
 
@@ -271,8 +271,8 @@
           Both designs come from running strangers' code at scale. Google built gVisor for that,
           and AWS built Firecracker, a VM monitor, for the same job, so neither is plainly the
           stronger. What matters more is what sits behind the boundary if something does get
-          through. Behind a codespace's VM is GitHub's cloud, with nothing from the developer's
-          machine. A dev container on a Mac sits in Docker Desktop's VM, which shares the home
+          through. Behind a codespace's VM is GitHub's cloud, with nothing from the local machine.
+          A dev container on a Mac sits in Docker Desktop's VM, which shares the host's home
           folder. umpio's podman envs run in umpio's VM, which holds the other envs and the vault
           but no host folders. And on Apple's <code>container</code>, each env is a VM without a
           network card,
@@ -369,21 +369,21 @@
         <h2 id="choose">When another is the better choice</h2>
         <ul class="know">
           <li>
-            <strong>Dev Containers</strong> suit trusted code. The team's
+            Choose <strong>Dev Containers</strong> for code you trust. The team's
             <code>devcontainer.json</code> works as it is, Docker runs inside, the major editors
             support it directly, and there is nothing new to install.
           </li>
           <li>
-            <strong>Codespaces</strong> suits work that should have nothing of the local machine
-            within reach, or a machine with no container runtime. Each codespace gets a VM and
-            opens in a browser, which fits a repository trusted with its token and the
-            developer's secrets.
+            Choose <strong>Codespaces</strong> when nothing on the local machine should be within
+            reach, or when it has no container runtime. Each codespace gets a VM and opens in a
+            browser, which suits a repository you trust with its token and the Codespaces
+            secrets.
           </li>
           <li>
-            <strong>umpio</strong> suits code nobody has read yet, such as new dependencies or
-            agents running with their permission prompts off, locally and without an account. The
-            project folder changes only on a pull, tokens stay outside the env, rules go finer
-            than whole hosts, and the env asks for access instead of failing.
+            Choose <strong>umpio</strong> for code nobody has read yet, such as new dependencies
+            or agents running with their permission prompts off, locally and without an account.
+            The project folder changes only when you pull, credentials stay outside the env, rules
+            go finer than whole hosts, and the env asks you for access instead of failing.
           </li>
         </ul>
 
