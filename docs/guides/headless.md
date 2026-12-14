@@ -1,9 +1,9 @@
 # Headless runs
 
-`umpio run` gives an agent one prompt with no one at the terminal, its own permission prompts
-off, and prints its answer on stdout. Progress and, at the end, what the gate denied go to
-stderr; the exit code is the agent's. Options, other exit codes and which agents have a headless
-mode: [`umpio run`](../commands.md#umpio-run).
+`umpio run` gives an agent one prompt with no one at the terminal and its permission prompts
+off, then prints its answer on stdout. Progress goes to stderr, followed at the end by what the
+gate denied, and the exit code is the agent's. [`umpio run`](../commands.md#umpio-run) lists the
+options, the other exit codes and which agents have a headless mode.
 
 ```console
 $ umpio run -e web codex --prompt-file task.md --output answer.md --down
@@ -15,19 +15,19 @@ $ git diff | umpio run claude          # the prompt from stdin
 
 - **Credentials that need no one.** 1Password's desktop app waits for Touch ID, so use refs
   that resolve on their own: `keyring:`, `env:`, `file:`, `vault://` or a 1Password service
-  account ([secret refs](../configuration.md#credentials)). Set them without a prompt:
-  `umpio agent add claude --credential oauth_token=<ref>`,
+  account ([secret refs](../configuration.md#credentials)). You can set them without a prompt,
+  as in `umpio agent add claude --credential oauth_token=<ref>` and
   `umpio repo auth acme/api --access push --token <ref>`.
-- **Access up front.** An agent that hits a blocked host asks you and waits. Give the env the
-  presets and rules the task needs: a trial run lists what the gate denied, and `--timeout`
+- **Access up front.** An agent that hits a blocked host asks you and waits, so give the env the
+  presets and rules the task needs. A trial run lists what the gate denied, and `--timeout`
   ends a run that waits anyway.
 - **A login inside, done once.** An agent that logs in inside the env (`login_inside`) needs
-  that login done by hand first: `umpio shell`, then the agent.
+  that login done by hand first, so open `umpio shell` and start the agent there.
 
 ## The agent's changes in your folder
 
-The agent works on the env's copy. What it changed reaches your folder by `git push` from the
-env, or by a pull:
+The agent works on the env's copy, and what it changed reaches your folder by `git push` from
+the env or by a pull:
 
 |                                  |                                                                                     |
 | -------------------------------- | ----------------------------------------------------------------------------------- |
@@ -44,37 +44,41 @@ held back for your review:
 `umpio up -e web`, then `umpio pull -e web` reviews what was left
 ```
 
-An unattended pull writes only the files the env changed and you didn't. It holds back
-conflicts, deletions, and what a tool here runs by itself: what `umpio pull` holds back,
-executables, tool configs that are code, manifests, `.gitignore` and the repository's hooks
-folder (the complete list is `decide()` in [cli/src/autopull.rs](../../cli/src/autopull.rs);
-[why](../../SECURITY.md#unattended-pulls)). So a change that adds a dependency lands without its
-manifest: the run exits with 75, as `umpio down` does, and `--rm` keeps the env for the review.
+An unattended pull writes only the files that the env changed and you didn't. It holds back
+conflicts, deletions and anything a tool here runs by itself, which covers what `umpio pull`
+holds back, executables, tool configs that are code, manifests, `.gitignore` and the
+repository's hooks folder. The complete list is `decide()` in
+[cli/src/autopull.rs](../../cli/src/autopull.rs), and the threat model says
+[why](../../SECURITY.md#unattended-pulls). So a change that adds a dependency lands without its
+manifest. The run then exits with 75, as `umpio down` does, and even with `--rm` the env is
+kept for the review.
 
-- **Limits.** Per folder, at most 5000 files and 256 MB of changes, 64 MB a file, leaving 256 MB
-  free on its disk, in a folder of up to a million files. Over one, nothing is written to it.
+- **Limits.** In each folder a pull writes at most 5000 files and 256 MB of changes, 64 MB a
+  file, and leaves 256 MB free on the folder's disk, and the folder can hold up to a million
+  files. Over any of these limits, nothing is written to that folder.
 - **A merge or rebase** under way in a folder's repository (or a cherry-pick, revert or bisect)
-  leaves the folder alone; `umpio down -e web` tries again.
-- **What git ignores** stays in the env: have the agent write results where git doesn't ignore.
-- **A run cut short** (Ctrl-C, `--timeout`, a killed `umpio run`) pulls nothing, nor do the
-  env's stops until a reviewed `umpio pull`.
-- **A pull cut short** (a crash, a power cut) is journaled before its first write: the next
+  makes the pull leave that folder alone, and `umpio down -e web` tries again.
+- **What git ignores** stays in the env, so have the agent write its results somewhere git
+  doesn't ignore.
+- **A run cut short** (Ctrl-C, `--timeout`, a killed `umpio run`) pulls nothing, and the env's
+  stops pull nothing either until a reviewed `umpio pull`.
+- **A pull cut short** (a crash, a power cut) was journaled before its first write, so the next
   command removes its half-written files and says how many had landed.
 
-What watches your folder (a dev server, a test watcher, a language server) runs the sandbox's
-code the moment it lands. Stop the watchers, or use `--pull`.
+Anything that watches your folder, such as a dev server, a test watcher or a language server,
+runs the sandbox's code the moment it lands. Stop the watchers, or use `--pull`.
 
 ## A one-off env
 
-`--rm` removes the env when the run ends, unless it holds work no remote has: then it is kept,
-stopped, and the run says what it holds. `--rm --yes` removes it anyway
+`--rm` removes the env when the run ends, unless the env holds work that no remote has. In that
+case the env is kept, stopped, and the run says what it holds. `--rm --yes` removes it anyway
 ([the cases](../commands.md#umpio-run)).
 
 ## Leftover envs
 
-Envs that stayed anyway go with `umpio prune --envs`: it removes stopped envs nobody used for
-30 days, keeping those that hold work, after one question (`--yes` in a script;
-[the cases](../commands.md#umpio-prune---envs)).
+`umpio prune --envs` clears out the envs that stayed anyway. After one question (`--yes` in a
+script) it removes stopped envs that nobody used for 30 days and keeps those that hold work
+([the cases](../commands.md#umpio-prune---envs)).
 
 ```console
 $ umpio prune --envs --match 'job-*' --older-than 7d
@@ -124,7 +128,7 @@ tool.
 ## Smaller requests
 
 A [model server](model-servers.md) reads every request's system prompt and tools before it
-answers. Arguments for `umpio run` alone trim them
+answers. Arguments that apply only to `umpio run` can trim both
 ([arguments](agent-settings.md#arguments)):
 
 ```toml
@@ -133,7 +137,7 @@ headless_args = ["--bare", "--tools", "Bash,Read,Edit"]
 ```
 
 `--bare` leaves out Claude Code's hooks, skills, plugins, MCP servers, memory and CLAUDE.md, and
-`--tools` the tools a job doesn't use. `--bare` needs an `api_key` or a model server.
+`--tools` leaves out the tools a job doesn't use. `--bare` needs an `api_key` or a model server.
 
 ## Examples
 
@@ -165,8 +169,8 @@ $ umpio run -e web claude --prompt-file task.md --down
 In a [multi-repo env](multi-repo.md) the same prompt can change several repos and open a pull
 request in each.
 
-**On a schedule.** cron, or a CI runner with umpio set up, runs it like any command. Keep the
-command in a script, as cron treats `%` specially.
+**On a schedule.** cron, or a CI runner with umpio set up, runs it like any other command. Keep
+the command in a script, because cron treats `%` specially.
 
 ```sh
 #!/bin/sh
@@ -188,6 +192,7 @@ mutation behind `gh pr merge --auto`:
 graphql_mutations = ["createPullRequest", "updatePullRequest", "enablePullRequestAutoMerge"]
 ```
 
-The repository needs "Allow auto-merge", the token Contents and Pull requests write, and the
-prompt ends with `gh pr merge --auto --squash`. Keep a required review in the branch protection:
-without one, code the sandbox wrote reaches `main` with only CI checking it.
+The repository needs "Allow auto-merge" turned on, the token needs Contents and Pull requests
+write, and the prompt ends with `gh pr merge --auto --squash`. Keep a required review in the
+branch protection, because without one, code the sandbox wrote reaches `main` with only CI
+checking it.

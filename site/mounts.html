@@ -21,7 +21,7 @@
     <meta property="og:title" content="umpio: your folder in the env, both ways" />
     <meta
       property="og:description"
-      content="New in 0.9.2: an env reads and writes a folder of your machine itself, served over one exec stream. umpio's VM still mounts none of your folders."
+      content="New in 0.9.2, an env can read and write a folder on your machine directly, served over one exec stream, while umpio's VM still mounts none of your folders."
     />
     <meta property="og:image" content="https://umpio.dev/og.png" />
     <meta property="og:image:type" content="image/png" />
@@ -35,7 +35,7 @@
     <meta name="twitter:title" content="umpio: your folder in the env, both ways" />
     <meta
       name="twitter:description"
-      content="New in 0.9.2: an env reads and writes a folder of your machine itself, served over one exec stream. umpio's VM still mounts none of your folders."
+      content="New in 0.9.2, an env can read and write a folder on your machine directly, served over one exec stream, while umpio's VM still mounts none of your folders."
     />
     <meta name="twitter:image" content="https://umpio.dev/og.png" />
 
@@ -74,9 +74,9 @@
       <main>
         <h1>Your folder in the env, both ways</h1>
         <p class="lede">
-          New in umpio 0.9.2: <code>--mount</code> gives an env a folder of this machine itself
-          instead of a copy. Your editor and tools here and the env work on the same files, with
-          nothing to pull.
+          With <code>--mount</code>, new in umpio 0.9.2, an env works on a folder on your machine
+          itself instead of on a copy. The editor and tools on your machine work on the same files
+          as the env, so there is nothing to pull.
         </p>
 
         <figure>
@@ -119,7 +119,8 @@
             </div>
           </div>
           <figcaption>
-            On podman. Docker runs the same helper in its own VM, which shares your folders.
+            Shown on podman. On Docker the same helper runs in Docker's VM, which shares your
+            folders.
           </figcaption>
         </figure>
 
@@ -129,25 +130,25 @@
             <h3>One set of files.</h3>
             <p>
               An env normally works on a copy, and what it writes comes back through
-              <code>umpio pull</code>, which judges each file against what it last saw and keeps
-              your changes. For an env you trust, a mount drops the round trip: git, your editor
-              and your tools here see each write as it lands.
+              <code>umpio pull</code>, which compares each file with how it stood at the last copy
+              or pull and keeps your changes. For an env you trust, a mount skips that round trip,
+              so each write reaches git, the editor and other tools on your machine as it lands.
             </p>
           </section>
           <section class="halo-card">
             <h3>Not a bind mount.</h3>
             <p>
-              A container VM usually shares your home folder into the VM for its bind mounts, so
-              every container in it is one escape from all of it. umpio's VM mounts none of your
-              folders: the watcher serves only the folder you named, over the same
-              <code>exec</code> stream as every other call into the env.
+              A container VM usually shares the home folder into the VM for its bind mounts, so
+              every container in that VM is one escape away from the whole home folder. umpio's
+              VM mounts none of your folders. Instead, the watcher serves only the folder you
+              named, over the same <code>exec</code> stream as every other call into the env.
             </p>
           </section>
           <section class="halo-card">
             <h3>A server and client of its own.</h3>
             <p>
-              The server here is confined to the folder. The env's client takes an owner change as
-              a no-op.
+              The server is confined to the folder, and the client in the env
+              treats a change of owner as a no-op.
             </p>
           </section>
         </div>
@@ -156,28 +157,29 @@
         <div class="halo-card card-text">
           <h3>A folder of yours, beside the project</h3>
           <p>
-            It appears at <code>/shares/&lt;name&gt;</code> in the env named with <code>-e</code>,
-            and <code>umpio share rm</code> takes it away.
+            The folder appears at <code>/shares/&lt;name&gt;</code> in the env named with
+            <code>-e</code>, and <code>umpio share rm</code> takes it away.
           </p>
           <pre><code>$ umpio share add -e web ~/dev/site --name site --mount</code></pre>
           <h3>The project itself</h3>
           <p>
             <code>umpio init --mount</code> mounts the env's folder at <code>/workspace</code>
-            instead of copying it in. <code>umpio up</code> mounts it before the dev container
-            starts and waits for it; <code>umpio pull</code> has nothing to do.
+            instead of copying it in. <code>umpio up</code> mounts the folder before the dev
+            container starts and waits for the mount. With the folder mounted,
+            <code>umpio pull</code> has nothing to do.
           </p>
           <pre><code>$ umpio init ~/dev/site --mount</code></pre>
           <p class="caution">
-            A mount is the deliberate, weaker choice. The env sees every file,
-            <code>.env</code> and <code>.git</code> included, and what it writes lands here
-            unreviewed: a changed <code>.git/config</code>, a hook or an <code>.envrc</code> runs
-            on your next command here. Mount only into an env you trust with the folder; where the
-            env only reads it, a relayed share serves as well.
+            A mount is the deliberate, weaker choice. The env can read every file,
+            <code>.env</code> and <code>.git</code> included, and what it writes lands on your
+            machine unreviewed, so a changed <code>.git/config</code>, a hook or an
+            <code>.envrc</code> runs on your next command there. Mount only into an env you trust
+            with the folder. Where the env only reads the folder, a relayed share works as well.
           </p>
         </div>
 
         <h2 id="choose">Copy or mount</h2>
-        <p>Copying stays the default; a mount is a choice per env or per share.</p>
+        <p>Copying stays the default, and you choose a mount per env or per share.</p>
         <div class="halo-card wide">
           <table class="compare">
             <thead>
@@ -197,19 +199,19 @@
             </tbody>
           </table>
           <p class="aside">
-            To mount the folder of an env that copies it:
             <a
               href="https://github.com/umpio/umpio/blob/main/docs/guides/shares.md#the-envs-own-folder-mounted"
-              >the guide</a
-            >.
+              >The guide</a
+            >
+            shows how to mount the folder of an env that copies it.
           </p>
         </div>
 
         <h2 id="where">Where it runs</h2>
         <p>
-          umpio's client runs in a helper container with no network on podman and Docker, in the
-          env's own VM on Apple's <code>container</code>, and in the dev container under Docker's
-          Enhanced Container Isolation.
+          On podman and Docker, umpio's client runs in a helper container with no network. On
+          Apple's <code>container</code> it runs in the env's own VM, and under Docker's Enhanced
+          Container Isolation it runs in the dev container.
         </p>
 
         <h2 id="measured">Measured</h2>
@@ -217,14 +219,14 @@
           <div>
             <p class="big">8<small> ms</small></p>
             <p>
-              from a save here to the env reading the new contents, against 1.5 s through sshfs,
-              the usual way to mount a folder over a stream.
+              from a save on your machine to the env reading the new contents, against 1.5 s
+              through sshfs, the usual way to mount a folder over a stream.
             </p>
             <p class="aside">
-              How it was measured, and every other measurement:
               <a href="https://github.com/umpio/umpio/blob/main/docs/design/served-mounts.md#cost"
-                >the design note</a
-              >.
+                >The design note</a
+              >
+              says how this was measured and has every other measurement.
             </p>
           </div>
           <div>
@@ -246,20 +248,21 @@
         <h2 id="know">Good to know</h2>
         <ul class="know">
           <li>
-            A file watcher in the env misses edits made here; in its polling mode it sees them
-            within a fraction of a second.
+            A file watcher in the env misses edits made on your machine, but in its polling mode
+            it picks them up within a fraction of a second.
           </li>
           <li>
-            A mount ends as its env stops and starts again with it. An env running before its
-            first mount takes it after <code>umpio up --recreate</code>.
+            A mount ends when its env stops and starts again with the env. An env that was
+            already running before its first mount gets the mount after
+            <code>umpio up --recreate</code>.
           </li>
         </ul>
 
         <h2 id="get">Get it</h2>
         <div class="halo-card card-text">
           <p>
-            New to umpio: <a href="./#install">install it</a>, then <code>umpio setup</code>.
-            Already have it:
+            If you're new to umpio, <a href="./#install">install it</a> and run
+            <code>umpio setup</code>. If you already have it,
             <a href="https://github.com/umpio/umpio/blob/main/docs/install.md#upgrade">upgrade</a>.
           </p>
         </div>

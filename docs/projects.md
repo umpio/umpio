@@ -1,11 +1,11 @@
 # Projects and repositories
 
-The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
+The [README](../README.md) is the overview, and the [guides](guides/README.md) go step by step.
 
 ## Team settings: `umpio.toml`
 
-A team commits what the project needs from a sandbox, so `umpio init` in a fresh clone gets it
-right:
+A team commits what the project needs from a sandbox in a `umpio.toml`, so that `umpio init` in
+a fresh clone gets the env right:
 
 ```toml
 # umpio.toml
@@ -43,72 +43,80 @@ pem = """
 """
 ```
 
-A `umpio.toml` holds what the `umpio.toml` column of [where each key
+A `umpio.toml` can hold the keys that the `umpio.toml` column of [where each key
 goes](configuration.md#where-each-key-goes) marks, and the team's remotes
-([below](#several-repositories)); what is each developer's own, such as credentials, secrets,
-mutes, `[egress]` or `[workspace]`, it can only ask for in `[needs]`, if at all. Its rules and
-install hosts pass the checks the sandbox's own requests get: no `*`, no multi-tenant
-wildcards, no private addresses. The env's own file wins over it, and it over `config.toml`;
-the project's version files win over its `[install.tools]`.
+([below](#several-repositories)). It can only ask in `[needs]` for settings that belong to each
+developer, such as credentials, secrets, mutes, `[egress]` or `[workspace]`, and for some it
+can't ask at all. Its rules and install hosts apply without a question, so they pass stricter
+checks than the sandbox's requests and can't use `*`, multi-tenant wildcards, address ranges or
+hosts on your network or VPN. The env's own file wins over the `umpio.toml`, which wins over
+`config.toml`, and the project's version files win over its `[install.tools]`.
 
-The first `up` after accepting it asks each developer for what `[needs]` names and the env
-lacks, with what the team knows filled in, and writes the answers in the developer's own env
-file. A CA is shown with its subject, fingerprint and the hosts it would cover, and trusted, for
-those hosts alone, only by those who accept it; a new certificate under the name is asked again.
-"Later" leaves a need for the next `up`; `umpio project needs` asks them all again.
+Once a developer has accepted the file, the first `up` asks for whatever `[needs]` names and
+the env lacks, with what the team knows already filled in, and writes the answers in the
+developer's own env file. For a CA, the question shows its subject, its fingerprint and the
+hosts it would cover. Only a developer who accepts the CA trusts it, and only for those hosts.
+If a new certificate appears under the same name, umpio asks again. Answering "Later" leaves a
+need for the next `up`, and `umpio project needs` asks for them all again.
 
-Anyone who can write the repository writes this file, code in the sandbox included, so it only
-proposes:
+Anyone who can write to the repository can change this file, code in the sandbox included, so
+the file only proposes settings:
 
-- `umpio init` shows its settings and asks about them separately (default: no); accepting
-  records that exact text. `--yes` accepts it, `--no-project` leaves it out. An env cloned from
-  a remote reads it in the env: its first `up` asks after the clone, and `--yes` leaves it for
+- `umpio init` shows the file's settings and asks about them in a separate question, which
+  defaults to no. Accepting records that exact text. `--yes` accepts the file and
+  `--no-project` leaves it out. An env cloned from a remote reads the file inside the env, so
+  its first `up` asks after the clone, and under `--yes` the file waits for
   `umpio project apply`.
-- A changed file (from a `git pull` in the env, or the sandbox itself) applies only after you
-  accept the difference: `up` lists it and asks; where it can't ask (no terminal, the UI,
-  `up --all`) it waits for `umpio project apply`. `umpio project ignore` stops applying it.
-- The review spells out write access and uninspected tunnels; its denies only tighten.
+- A changed file, whether it came from a `git pull` in the env or from the sandbox itself,
+  applies only after you accept the difference. `up` lists the changes and asks. Where it can't
+  ask (without a terminal, from the UI, or under `up --all`), the change waits for
+  `umpio project apply`. `umpio project ignore` stops applying the file.
+- The review spells out write access and uninspected tunnels, while the file's denies can only
+  tighten the policy.
 
-`umpio project suggest` drafts one from an env that works: the accepted `umpio.toml` with the
-env's own presets, agents, ports, `[install]`, remote repos, allow rules (notes kept) and denies
-on top. It leaves out, and lists, what is yours or not a `umpio.toml`'s to carry: credentials
-and secrets, mutes, your folders, your own `image` and `sudo = false`, your drops (the team's
-file keeps what it has), expiring grants, and rules the sandbox couldn't ask for. `--write`
-puts it in the env's folder, replacing one there only with `--overwrite`.
+`umpio project suggest` drafts a `umpio.toml` from an env that works. The draft starts from the
+accepted `umpio.toml` and adds the presets, agents, ports, `[install]`, remote repos, allow
+rules (with their notes) and denies from the env's own file. It leaves out, and lists, what
+belongs to you or isn't a `umpio.toml`'s to carry: credentials and secrets, mutes, folders on
+your machine, the env's `image`, `sudo = false` and drops (the team's file keeps what it has),
+expiring grants, and rules the sandbox couldn't ask for. `--write` puts the draft in the env's
+folder, and replaces a file already there only with `--overwrite`.
 
 ## Folders and remotes
 
-An env's workspace is one of three:
+An env's workspace takes one of three forms:
 
 - **A folder, copied.** The first `up` copies the folder into the env, git history included.
-  From a git repository it copies what git doesn't ignore, so `.env`, `*.tfvars` or state files
-  stay on your machine; the copy warns when `.git/config` holds a token. The env works on its
-  copy: your folder changes only through `umpio pull`, or through an unattended pull on stop if
-  you turn one on (`umpio pull --on-stop on`).
-- **A remote**, with nothing on your machine: `umpio init acme/web` clones it into `/workspace`
-  inside the env, through the gate, on the first `up`, and nothing of it applies or installs
-  before your yes ([a repository you don't trust](guides/untrusted-repo.md)). The UI lists these
-  envs and reviews their `umpio.toml`; they are created in a terminal.
-- **A folder, mounted** (`umpio init --mount`): the env reads and writes the folder itself at
-  `/workspace`, `.git` and ignored files included, so there is nothing to pull. What it writes
-  lands here unreviewed, hooks and `.envrc` too: mount only for an env you trust with the folder
+  From a git repository it copies only what git doesn't ignore, so `.env`, `*.tfvars` and state
+  files stay on your machine, and the copy warns when `.git/config` holds a token. The env works
+  on its copy, so your folder changes only through `umpio pull`, or through an unattended pull
+  on stop if you turn one on (`umpio pull --on-stop on`).
+- **A remote**, with nothing on your machine. With `umpio init acme/web`, the first `up` clones
+  the repository into `/workspace` inside the env, through the gate, and nothing from it applies
+  or installs until you say yes ([a repository you don't trust](guides/untrusted-repo.md)). The
+  UI lists these envs and reviews their `umpio.toml`, but you create them in a terminal.
+- **A folder, mounted** (`umpio init --mount`). The env reads and writes the folder itself at
+  `/workspace`, `.git` and ignored files included, so there is nothing to pull. What the env
+  writes lands on your machine unreviewed, hooks and `.envrc` included, so mount only for an
+  env you trust with the folder
   ([the env's own folder, mounted](guides/shares.md#the-envs-own-folder-mounted)).
 
-Work leaves as git pushes with the repo's credential ([git](configuration.md#git)); `up` asks
-for the ones the env's remotes need, and `umpio repo auth` changes one. `umpio pull` lists the
-files the env changed since its copy and writes them after your yes. A file you changed too
-stays yours unless `--overwrite`, and one the env deleted stays. Files your tools act on by
-themselves (git metadata, `.envrc` and `.env`, editor and agent settings, CI definitions,
-`umpio.toml`; [the full list](../SECURITY.md#filesystem)) are held back unless
-`--include-risky`. It never writes outside the folder or through a link, and skips `.git` and
-heavy folders (`node_modules`, `target`, …).
+Work leaves the env as git pushes, which use the repository's credential
+([git](configuration.md#git)). `up` asks for the credentials the env's remotes need, and
+`umpio repo auth` changes one. `umpio pull` lists the files the env changed since its copy and
+writes them once you say yes. If you changed a file too, your version stays unless you pass
+`--overwrite`, and a file the env deleted stays as well. Files that tools on your machine act on
+by themselves (git metadata, `.envrc` and `.env`, editor and agent settings, CI definitions,
+`umpio.toml`; [the full list](../SECURITY.md#filesystem)) are held back unless you pass
+`--include-risky`. `umpio pull` never writes outside the folder or through a link, and it skips
+`.git` and heavy folders (`node_modules`, `target`, …).
 
 ## Several repositories
 
 An env can hold related repositories beside its folder, each at `/workspace/<name>`, so an
-agent sees them together: a folder of yours, copied in and pulled back to it (commands run in
-that folder act on this env), or a remote cloned in the env. `umpio init --repo`,
-`umpio repo add|rm|list` or a launchpad's `umpio.toml` (`[repos.<name>]`, remotes only) sets
-them up, and `umpio repo auth` what the env may do with each.
-[Several repositories](guides/multi-repo.md) has the three ways, their credentials and a
-[launchpad example](examples/launchpad/).
+agent can work on them together. Each one is either a folder on your machine, copied in and
+pulled back to it, or a remote cloned in the env. Commands you run in such a folder on your
+machine act on this env. `umpio init --repo`, `umpio repo add|rm|list` or a launchpad's
+`umpio.toml` (`[repos.<name>]`, remotes only) sets them up, and `umpio repo auth` sets what the
+env may do with each. [Several repositories](guides/multi-repo.md) covers the three ways, their
+credentials and a [launchpad example](examples/launchpad/).

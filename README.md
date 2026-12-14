@@ -5,10 +5,10 @@
   </picture>
 </p>
 
-A sandbox for dependencies and coding agents that feels like working locally: your editor
-attaches over SSH, dev servers answer at localhost and toolchains install from the project's
-own files. You choose which hosts the sandbox can reach, and your tokens stay in a vault
-outside the sandbox.
+umpio is a sandbox for dependencies and coding agents that feels like working locally. Your
+editor attaches over SSH, dev servers answer at localhost, and toolchains install from the
+project's version files. You choose which hosts the sandbox can reach, and your tokens stay in
+a vault outside it.
 
 <p align="center">
   <img alt="umpio setup, umpio init in umpio's own folder, Claude Code adding a splash in a shell of the env, the change pulled back, and umpio setup opening with it" src="docs/casts/hello.gif" width="900">
@@ -16,88 +16,97 @@ outside the sandbox.
 
 ## Why
 
-A malicious package runs with everything you have: your SSH keys, your tokens, your other
-repositories. Coding agents run more code, faster, often with their prompts off. In umpio
-they get the project and whatever you share with them, nothing more.
+A malicious package runs as you, with access to SSH keys, tokens and every other repository
+on the machine. Coding agents run more code, faster, and often with their permission prompts
+off. In umpio they get the project and whatever you share with them, and nothing more.
 
 ## Features
 
 ### A sandbox per project, away from your machine
 
-Each project runs in a sandbox of its own, with a copy of its folder. Your home folder, SSH
-keys and other repositories stay on your machine.
+Each project runs in a separate sandbox with a copy of its folder. The home folder, SSH keys
+and other repositories stay on your machine.
 
-- A user-space kernel (gVisor) under podman, a VM per container on Apple's `container`
-  ([platforms](docs/how-it-works.md#platforms)), and no way to root if you choose
-  ([sudo](docs/configuration.md#sudo))
-- A repository you don't trust, cloned inside and run only after your yes
-  ([guide](docs/guides/untrusted-repo.md))
-- Other folders shared in, kept live or mounted ([guide](docs/guides/shares.md))
-- Work comes back reviewed: `umpio pull`, or `git push` to the repositories you named
-  ([first session](docs/first-session.md#6-bring-files-back-and-stop))
+- Under podman the sandbox runs on gVisor, a user-space kernel, and on Apple's `container`
+  each sandbox is a VM ([platforms](docs/how-it-works.md#platforms)). You can also take root
+  away inside ([sudo](docs/configuration.md#sudo)).
+- A repository you don't trust can be cloned inside, and nothing in it runs until you say yes
+  ([guide](docs/guides/untrusted-repo.md)).
+- Other folders can be shared in, either copied and kept up to date or mounted
+  ([guide](docs/guides/shares.md)).
+- Work comes back through `umpio pull`, which shows you the changes before it writes them, or
+  by `git push` to the repositories you named
+  ([first session](docs/first-session.md#6-bring-files-back-and-stop)).
 
 ### You decide what the sandbox can reach
 
 Every request from the sandbox goes through its gate. You allow hosts, methods and paths, and
-writes only where you say ([how it works](docs/how-it-works.md)).
+the sandbox can write only where you say ([how it works](docs/how-it-works.md)).
 
-- Each attempt shown, allowed or blocked, in `umpio egress` and the web UI
-  ([first session](docs/first-session.md#5-see-what-it-reached))
-- Egress opened for a while, then kept to what the project reached, and requests from inside
-  approved as asked or narrowed ([commands](docs/commands.md))
-- Hosts on your network or VPN, and internal CAs ([CAs](docs/configuration.md#cas))
-- Pushes guarded: protected branches and tags refused, CI changes pushed from your machine
-  ([guide](docs/guides/workflow-push.md))
+- `umpio egress` and the web UI show every attempt, allowed or blocked
+  ([first session](docs/first-session.md#5-see-what-it-reached)).
+- You can open egress for a while, then keep only what the project reached. When code inside
+  asks for access, you approve the request as it is or narrow it first
+  ([commands](docs/commands.md)).
+- Hosts on your network or VPN work too, and so do internal CAs
+  ([CAs](docs/configuration.md#cas)).
+- The gate refuses pushes to protected branches and tags, and a change to CI goes out from
+  your machine instead ([guide](docs/guides/workflow-push.md)).
 
 ### Use your tokens without handing them over
 
-umpio keeps your tokens in a vault outside the sandbox and adds them to the requests you
-allow. Code inside gets placeholders.
+umpio keeps your tokens in a vault outside the sandbox and adds them to the requests you allow,
+so code inside gets only placeholders.
 
-- From 1Password, your keychain or OpenBao ([credentials](docs/configuration.md#credentials))
-- Git tokens for the repositories you named only, and an SSH key that never leaves the vault
-  ([git](docs/configuration.md#git))
-- Azure as a managed identity ([guide](docs/guides/azure.md)); Hetzner, UpCloud,
-  DigitalOcean and Cloudflare ([guide](docs/guides/cloud-apis.md))
-- Private package feeds ([guide](docs/guides/package-feeds.md)) and any API your code calls
-  ([guide](docs/guides/servers.md))
-- Variables, and secrets the code must read itself ([guide](docs/guides/env-vars.md))
+- Tokens can come from 1Password, the system keychain or OpenBao
+  ([credentials](docs/configuration.md#credentials)).
+- A git token reaches only the repositories you named, and an SSH key never leaves the vault
+  ([git](docs/configuration.md#git)).
+- Hetzner, UpCloud, DigitalOcean and Cloudflare tools get their tokens from the vault
+  ([guide](docs/guides/cloud-apis.md)), and Azure tools sign in through a managed identity
+  ([guide](docs/guides/azure.md)).
+- Private package feeds ([guide](docs/guides/package-feeds.md)) and any API the project's code
+  calls ([guide](docs/guides/servers.md)) get their tokens from the vault as well.
+- Plain variables, and secrets that the code has to read itself, are set per env
+  ([guide](docs/guides/env-vars.md)).
 
 ### Let agents run unattended
 
-Claude Code, Codex, OpenCode, GitHub Copilot CLI and Antigravity CLI install on first run and
-can work with their permission prompts off, as the sandbox is the boundary
+Claude Code, Codex, OpenCode, GitHub Copilot CLI and Antigravity CLI install on first run.
+Because the sandbox is the boundary, they can work with their permission prompts off
 ([agents](docs/agents.md)).
 
-- Briefed on the sandbox, with an MCP server to read the policy and ask you for access
-  ([how](docs/agents.md#how-an-agent-is-set-up))
-- A desktop notification when an agent finishes or waits on you
-  ([notifications](docs/configuration.md#notifications))
-- Headless runs: one prompt, for a script or a schedule, up to a pull request
-  ([guide](docs/guides/headless.md))
-- Local models on Ollama, LM Studio or any compatible server
-  ([guide](docs/guides/model-servers.md)); model, effort and credentials set once
-  ([guide](docs/guides/agent-settings.md))
+- Each agent is briefed on the sandbox and gets an MCP server for reading the policy and asking
+  you for access ([how](docs/agents.md#how-an-agent-is-set-up)).
+- A desktop notification tells you when an agent finishes or is waiting for you
+  ([notifications](docs/configuration.md#notifications)).
+- A headless run takes one prompt from a script or a schedule, and can go as far as a pull
+  request ([guide](docs/guides/headless.md)).
+- Agents can use local models on Ollama, LM Studio or any compatible server
+  ([guide](docs/guides/model-servers.md)), and you set the model, effort and credentials once
+  ([guide](docs/guides/agent-settings.md)).
 
 ### A dev environment that feels local
 
-- Toolchains found in the project's own version files and installed for it
-  ([toolchains](docs/configuration.md#toolchains))
-- Your editor over SSH: Zed, VS Code or Cursor ([editors](docs/configuration.md#editors))
-- Dev servers at localhost, each port forwarded as it listens
-  ([ports](docs/how-it-works.md#ports))
-- A terminal in `umpio ui` that keeps running across reloads
-  ([first session](docs/first-session.md#4-run-it-and-open-it))
-- Your shell, git and agent settings in every env ([guide](docs/guides/your-settings.md)),
-  and several repositories in one ([guide](docs/guides/multi-repo.md))
+- umpio finds the toolchains in the project's version files and installs them
+  ([toolchains](docs/configuration.md#toolchains)).
+- Your editor connects over SSH, whether it is Zed, VS Code or Cursor
+  ([editors](docs/configuration.md#editors)).
+- Dev servers answer at localhost, because each port is forwarded as soon as it listens
+  ([ports](docs/how-it-works.md#ports)).
+- `umpio ui` has a terminal that keeps running when the page reloads
+  ([first session](docs/first-session.md#4-run-it-and-open-it)).
+- Your shell, git and agent settings come into every env
+  ([guide](docs/guides/your-settings.md)), and one env can hold several repositories
+  ([guide](docs/guides/multi-repo.md)).
 
 ### For teams
 
-- A repository's `umpio.toml` names its presets, tools and needs, applied once each
-  developer reviews it ([projects](docs/projects.md))
-- An organization baseline that no env loosens
-  ([baseline](docs/configuration.md#organization-baseline))
-- An env moved to another machine in one file ([guide](docs/guides/moving-envs.md))
+- A repository's `umpio.toml` names its presets, tools and needs, which apply once each
+  developer has reviewed them ([projects](docs/projects.md)).
+- An organization baseline sets limits that no env can loosen
+  ([baseline](docs/configuration.md#organization-baseline)).
+- A whole env moves to another machine as a single file ([guide](docs/guides/moving-envs.md)).
 
 ## Install
 
@@ -106,8 +115,9 @@ curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh | sh
 umpio setup
 ```
 
-Needs a container runtime: Apple's `container`, podman or Docker. Homebrew, Scoop (Windows),
-a tarball or a source build: [Install details](docs/install.md).
+umpio needs a container runtime, which can be Apple's `container`, podman or Docker.
+[Install details](docs/install.md) covers Homebrew, Scoop on Windows, a tarball and building
+from source.
 
 ## Getting started
 

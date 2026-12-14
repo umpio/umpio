@@ -1,12 +1,13 @@
 # Commands
 
-The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
+The [README](../README.md) is the overview, and the [guides](guides/README.md) go step by step.
 
-Commands act on the env of the current folder; `-e NAME` picks another. Like every option, it
-goes anywhere after the command: `umpio status -e web`, `umpio repo -e web add ./api`. An env
-cloned from a remote has no folder here, so it always takes `-e`. `umpio init` takes a folder
-when its argument could be one (it exists, its parent does, or it starts with `.`, `/` or `~`),
-else a remote: `owner/repo` on GitHub, an `https://` or `ssh://` URL, or `user@host:path`.
+Commands act on the env of the current folder, and `-e NAME` picks another. Like every option,
+`-e` can go anywhere after the command, as in `umpio status -e web` or
+`umpio repo -e web add ./api`. An env cloned from a remote has no folder on your machine, so
+commands for it always take `-e`. `umpio init` reads its argument as a folder when it could be
+one (the path exists, its parent exists, or it starts with `.`, `/` or `~`), and otherwise as a
+remote: `owner/repo` on GitHub, an `https://` or `ssh://` URL, or `user@host:path`.
 
 | you want                                                                         | run                                                                                                                                                       |
 | -------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -61,14 +62,15 @@ else a remote: `owner/repo` on GitHub, an `https://` or `ssh://` URL, or `user@h
 | to uninstall everything umpio made (the binary stays)                            | `umpio uninstall`                                                                                                                                         |
 
 `umpio approve` narrows a request with `--read`, `--method`, `--path`, `--host` (one host of a
-wildcard or range) or `--inspect` (a tunnel inspected); `--private` grants a host on your
+wildcard or range) or `--inspect` (a tunnel inspected). `--private` grants a host on your
 network or VPN, and `--force` accepts the rule's risks without asking.
 
 ## `umpio run`
 
-An agent on one prompt with no one at the terminal: it brings the env up asking nothing,
-installs the agent if the env lacks it, and runs its headless mode with its own permission
-prompts off ([which agents have one](agents.md)). Progress goes to stderr, the answer to stdout.
+`umpio run` runs an agent on one prompt with no one at the terminal. It brings the env up
+without asking anything, installs the agent if the env lacks it, and runs the agent's headless
+mode ([which agents have one](agents.md)) with the agent's permission prompts off. Progress
+goes to stderr and the answer to stdout.
 
 ```console
 $ umpio run claude --prompt "Summarize what changed on main this week"
@@ -97,22 +99,23 @@ $ umpio run -e web claude --prompt-file task.md --timeout 45m --dangerously-pull
 | 75          | the agent succeeded, and its unattended pull left something out                  |
 | 1           | umpio itself failed, the reason on stderr: the env didn't come up, no credential |
 
-- After the run, stderr lists what the gate denied while the agent ran, without what a
+- After the run, stderr lists what the gate denied while the agent ran, leaving out what a
   `[[mute]]` hides.
-- Ctrl-C stops the agent as `--timeout` does; a second one doesn't wait. So does an answer that
-  can't be written. A run stopped this way pulls nothing, and the env keeps running unless
-  `--down` or `--rm` is given.
-- `--rm` keeps, stopped, an env holding work no remote has: files changed, commits not pushed
-  and stashes in `/workspace` and each repo, and for an env with a folder here the files that
-  folder lacks (not what its `.gitignore` ignores). On a terminal it asks.
-- With `--dangerously-pull`, `--rm` removes the env only if every file landed: nothing held
-  back, in conflict, refused or unread. Its changed files and commits on the checked-out branch
-  then don't keep it; stashes and other branches still do.
+- Ctrl-C stops the agent as `--timeout` does, and a second Ctrl-C stops it without waiting. An
+  answer that can't be written stops the agent the same way. A run stopped like this pulls
+  nothing, and the env keeps running unless `--down` or `--rm` is given.
+- `--rm` doesn't remove an env that holds work no remote has, and leaves it stopped instead.
+  That work is changed files, unpushed commits and stashes in `/workspace` and in each repo,
+  and, for an env with a folder on your machine, the files that folder lacks (other than what
+  its `.gitignore` ignores). On a terminal, `--rm` asks.
+- With `--dangerously-pull`, `--rm` removes the env only if every file landed, with nothing
+  held back, in conflict, refused or unread. In that case the env's changed files and its
+  commits on the checked-out branch don't keep it, but stashes and other branches still do.
 - The last unattended pull's report stays in the data folder, as `pulls/<env>/report.json`.
 
-What an unattended pull writes and holds back: [unattended
-pulls](../SECURITY.md#unattended-pulls). Unattended runs step by step: [headless
-runs](guides/headless.md).
+What an unattended pull writes and what it holds back is in
+[unattended pulls](../SECURITY.md#unattended-pulls), and [headless runs](guides/headless.md)
+walks through unattended runs step by step.
 
 ## `umpio prune --envs`
 
@@ -120,35 +123,37 @@ runs](guides/headless.md).
 $ umpio prune --envs --match 'job-*' --older-than 7d
 ```
 
-By default `umpio prune --envs` removes the stopped envs nobody has used for 30 days, as
-`umpio rm` removes one, after listing them and one question.
+By default, `umpio prune --envs` removes the stopped envs that nobody has used for 30 days, the
+way `umpio rm` removes one. It lists them first and asks one question.
 
-- **Used** means started, running something (a shell, an agent, an editor session, a dev
-  server: what `idle_stop` goes by) or stopped. `umpio list` shows each env's last use under
-  USED.
-- **Which.** `--older-than` sets the age (`7d`, `12h`; `0d` is every stopped env), `prune_after`
-  in `config.toml` its default. `--match` takes the names a shell pattern matches whole (`*`,
-  `?`, `[a-z]`, `[!a-z]`; case matters). A running env is never removed.
-- **Work stays.** An env holding work that is nowhere else is listed with it and kept: what
-  `umpio rm` names (files changed, commits not pushed, stashes), as found when it stopped, and
-  the files its folder here lacks. One whose stop went unseen counts as holding work until it
-  is started and stopped again. `--with-work` removes these too.
-- **As listed.** An env started, used or stopped since the list was made stays, as does one
-  another command is starting or pulling.
+- **Used** means started, running something (a shell, an agent, an editor session or a dev
+  server, which is what `idle_stop` goes by) or stopped. `umpio list` shows each env's last use
+  under USED.
+- **Which.** `--older-than` sets the age (`7d`, `12h`, or `0d` for every stopped env), and
+  `prune_after` in `config.toml` sets its default. `--match` takes the names that a shell
+  pattern matches whole (`*`, `?`, `[a-z]`, `[!a-z]`), and case matters. A running env is
+  never removed.
+- **Work stays.** An env that holds work found nowhere else is listed with that work and kept.
+  The work is what `umpio rm` names (changed files, unpushed commits, stashes) as found when
+  the env stopped, plus the files its folder on your machine lacks. An env whose stop went
+  unseen counts as holding work until it is started and stopped again. `--with-work` removes
+  these envs too.
+- **As listed.** An env that was started, used or stopped after the list was made stays, and
+  so does one that another command is starting or pulling.
 - **In a script.** `--yes` skips the question. Without a terminal and without `--yes`, the envs
   are only listed with the command that removes them, and the exit code is 1. An env that can't
-  be removed leaves the rest to go, and the exit code is 1.
-- Envs from before 0.7.0 show `unknown`: their age counts from when their config or state was
-  last written.
+  be removed doesn't stop the rest from going, and the exit code is 1.
+- Envs from before 0.7.0 show `unknown`, and their age counts from when their config or state
+  was last written.
 
 ## Inside the sandbox
 
-In an env, `sandbox status` shows the policy and `sandbox request` asks you for a host, a port
+In an env, `sandbox status` shows the policy, and `sandbox request` asks you for a host, a port
 or tunnel, a package or tool, a variable, or a push that changes a workflow
-(`sandbox request --help` has each form). Only you approve, on the host
-([notifications](configuration.md#notifications)).
+(`sandbox request --help` has each form). Only you can approve a request, and you do it on the
+host ([notifications](configuration.md#notifications)).
 
-A request for a tool, approved in `umpio ui`:
+Below, a request for a tool is approved in `umpio ui`:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/install-request-dark.gif">

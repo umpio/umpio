@@ -1,12 +1,12 @@
 # Guides
 
-Step by step, for a task. Every command is in [commands](../commands.md), and the
-[README](../../README.md) has the overview.
+Each guide walks through one task step by step. Every command is in [commands](../commands.md),
+and the [README](../../README.md) has the overview.
 
 - [Changing an env](changing-an-env.md): what a running env takes at once, and what needs a
   recreate.
-- [A repository you don't trust](untrusted-repo.md): cloned inside the env, nothing of it run
-  before your yes.
+- [A repository you don't trust](untrusted-repo.md): cloned inside the env, with nothing in it
+  run until you say yes.
 - [Several repositories in one env](multi-repo.md): from the command line or a team's
   launchpad.
 - [Headless runs](headless.md): `umpio run` for scripts and schedules, up to a pull request,
