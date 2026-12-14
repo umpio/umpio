@@ -877,3 +877,27 @@ footer p {
     font-weight: 600;
   }
 }
+
+/* compare.html, measured: one row per setup, the rows of umpio marked */
+.compare.tools.runs td:first-child {
+  width: 24%;
+}
+
+.compare.tools.runs th:nth-child(2),
+.compare.tools.runs td:nth-child(2) {
+  background: none;
+}
+
+.compare.tools.runs tr.ours td {
+  background: var(--halo-accent-soft);
+}
+
+.compare.tools.runs ~ .aside + .aside {
+  margin-top: 0.6rem;
+}
+
+@media (max-width: 760px) {
+  .compare.tools.runs td:first-child {
+    width: auto;
+  }
+}
