@@ -1,6 +1,6 @@
 # How it works
 
-The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
+The [README](../README.md) is the overview, and the [guides](guides/README.md) go step by step.
 
 ```mermaid
 %%{init: {"layout": "dagre", "theme": "base", "fontFamily": "Inter, system-ui, sans-serif", "flowchart": {"htmlLabels": false, "padding": 16, "wrappingWidth": 240}, "themeVariables": {"fontFamily": "Inter, system-ui, sans-serif", "fontSize": "14px", "background": "#f0f0f0", "mainBkg": "#ffffff", "primaryColor": "#ffffff", "primaryTextColor": "#525252", "primaryBorderColor": "#d3d3d3", "secondaryColor": "#fbfbfb", "secondaryTextColor": "#525252", "secondaryBorderColor": "#d3d3d3", "tertiaryColor": "#fbfbfb", "tertiaryTextColor": "#525252", "tertiaryBorderColor": "#d3d3d3", "textColor": "#525252", "titleColor": "#525252", "lineColor": "#767676", "nodeBorder": "#d3d3d3", "nodeTextColor": "#525252", "clusterBkg": "#fbfbfb", "clusterBorder": "#d3d3d3", "edgeLabelBackground": "#f0f0f0", "noteBkgColor": "#ffedcf", "noteTextColor": "#1a1a1a", "noteBorderColor": "#ffedcf"}}}%%
@@ -35,60 +35,65 @@ flowchart TB
 ```
 
 - **A sandbox per project.** The env gets a copy of the project, or the folder itself if you
-  mount it (`--mount`), and any folder you share; your home folder, SSH keys and other
+  mount it (`--mount`), and any folder you share. The home folder, SSH keys and other
   repositories stay on your machine.
 - **Your tokens stay outside the sandbox.** umpio keeps them in the vault, the gate adds them
   to allowed requests, and code inside gets placeholders. A git token goes only to the
-  repositories you named, but a GitHub token (not an App) on GraphQL reaches whatever it can.
-  Secrets get inside as a variable the code reads, an agent logged in inside (the default for
-  one added without a terminal), or what a cloud identity reads.
+  repositories you named, but a GitHub token that isn't an App's reaches whatever it can
+  through GraphQL. A secret does get inside in three ways: as a variable the code reads,
+  through an agent logged in inside (the default for an agent added without a terminal), or
+  as what a cloud identity reads.
 - **Default deny.** The sandbox has no route out. HTTP(S) leaves only through the env's gate,
-  by per-host, per-method, per-path rules; read-only is enforced. A new env reads Debian's
-  mirrors, GitHub, GitHub's release downloads and toolchain servers (its default presets).
-  Tunnels you grant and git over SSH pass uninspected.
-- **You see every attempt.** The UI and `umpio egress` show each host the sandbox tried
-  (allowed, blocked, or only looked up), with a one-click scoped allow.
+  which applies rules per host, method and path and enforces read-only access. A new env can
+  read Debian's mirrors, GitHub, GitHub's release downloads and toolchain servers, which are
+  its default presets. Tunnels you grant and git over SSH pass uninspected.
+- **You see every attempt.** The UI and `umpio egress` show each host the sandbox tried,
+  whether it was allowed, blocked or only looked up, and a scoped allow takes one click.
 - **Agents ask instead of guessing.** [Agents](agents.md) get a briefing and an MCP server,
   through which they read the policy and ask you for access.
 
-[SECURITY.md](../SECURITY.md) has the threat model: what holds and what doesn't.
+[SECURITY.md](../SECURITY.md) has the threat model, which says what holds and what doesn't.
 
 ## The gate and the vault
 
-Each env's gate is its dev container's only route, resolver and proxy. It reads HTTP/1.1,
-HTTP/2 and gRPC alike, over TLS or without, with a CA of the env's own that `umpio up` renews
-60 days before its two years end. It takes `host.docker.internal`, the sandbox's name for this
-machine, from the runtime (podman's and Docker's hosts files, Apple's gateway), never from DNS.
+Each env's gate is its dev container's only route, resolver and proxy. The gate reads HTTP/1.1,
+HTTP/2 and gRPC alike, with or without TLS, using the env's own CA, which `umpio up` renews 60
+days before its two years end. The gate takes `host.docker.internal`, the sandbox's name for
+your machine, from the runtime (podman's and Docker's hosts files, Apple's gateway) and never
+from DNS.
 
-The vault, one per install, holds the secrets in memory, piped in over `exec` stdin. With
-podman and Docker, each gate mounts only its env's folder of the vault's socket volume and asks
-over the socket there.
+Each install has one vault, which holds the secrets in memory after umpio pipes them in over
+`exec` stdin. With podman and Docker, each gate mounts only its env's folder of the vault's
+socket volume and asks the vault over the socket in that folder.
 
 ## The background watcher
 
-One process per install runs between commands. `umpio up`, `umpio down`, `umpio ui` and the
-commands that work in an env start it; it exits once nothing is left to watch
-(`umpio logs watcher` shows its log). It:
+The watcher is one process per install that runs between commands. `umpio up`, `umpio down`,
+`umpio ui` and the commands that work in an env start it, and it exits once nothing is left to
+watch. `umpio logs watcher` shows its log.
 
-- forwards the ports envs listen on ([ports](#ports));
-- relays [shares](guides/shares.md), joining `sandbox live-watch` in the source to
-  `sandbox live-apply` in the receiver over `exec`, within the credit the receiver returns;
-- serves [mounted folders](guides/shares.md#a-folder-mounted);
-- keeps the event store `umpio ui` reads, and posts
-  [notifications](configuration.md#notifications);
-- stops idle envs (`idle_stop`), and umpio's VM, and pulls an env set to pull on stop that
-  stopped unseen;
-- reads again a credential an upstream refused, at most every 10 minutes, from a source that
-  needs no one, and Azure CLI tokens before they expire;
-- on Apple's `container`, carries each env's network ([below](#apples-container)).
+While it runs, the watcher does these jobs:
+
+- Forwards the ports that envs listen on ([ports](#ports)).
+- Relays [shares](guides/shares.md), joining `sandbox live-watch` in the source to
+  `sandbox live-apply` in the receiver over `exec`, within the credit the receiver returns.
+- Serves [mounted folders](guides/shares.md#a-folder-mounted).
+- Keeps the event store that `umpio ui` reads, and posts
+  [notifications](configuration.md#notifications).
+- Stops idle envs (`idle_stop`) and umpio's VM, and pulls an env set to pull on stop if that
+  env stopped unseen.
+- Reads a credential again when an upstream refuses it and its source needs no one at the
+  machine, at most every 10 minutes, and reads Azure CLI tokens again before they expire.
+- Carries each env's network on Apple's `container` ([below](#apples-container)).
 
 ## Ports
 
-Each port a server in an env listens on, from 1024 up, is forwarded to the same port on
-localhost here while it listens. It goes through `sandbox relay` over `exec`, so a server bound
-to the env's own localhost works. A port already in use here is skipped;
-`umpio forward 8080:5173` maps one to another port. An env forwards at most 256 ports, 64 of
-them from 32768 up, and never the UI's, 47878 and 47879. `auto_forward = false` turns it off.
+When a server in an env listens on a port from 1024 up, umpio forwards that port to the same
+port on localhost on your machine for as long as the server listens. The forward goes through
+`sandbox relay` over `exec`, so a server bound to localhost inside the env works too. A port
+already in use on your machine is skipped, and `umpio forward 8080:5173` maps a port to a
+different local one. An env forwards at most 256 ports, 64 of them from 32768 up, and never
+the UI's ports, 47878 and 47879. `auto_forward = false` turns forwarding off.
 
 ## Platforms
 
@@ -99,8 +104,9 @@ them from 32768 up, and never the UI's, 47878 and 47879. `auto_forward = false` 
 | Windows (not yet verified end to end) | podman (Hyper-V or WSL2), Docker Desktop | as on macOS; WSL2's kernel is your other WSL distros', so prefer Hyper-V                                 |
 | Linux                                 | rootless podman, Docker                  | no VM. podman: gVisor once `runsc` is installed. Docker: plain, or `oci_runtime = "runsc"`               |
 
-With podman, dev containers run on [gVisor](https://gvisor.dev), a user-space kernel. It costs
-time wherever a tool touches many files. A Rust + Vite monorepo in the podman VM (6 CPUs):
+With podman, dev containers run on [gVisor](https://gvisor.dev), a user-space kernel, which
+costs time wherever a tool touches many files. These are the times for a Rust + Vite monorepo
+in the podman VM with 6 CPUs:
 
 | step                                       | gVisor | container |
 | ------------------------------------------ | ------ | --------- |
@@ -110,34 +116,37 @@ time wherever a tool touches many files. A Rust + Vite monorepo in the podman VM
 
 gVisor is the default, and the right choice for anything that runs code you haven't read: new
 dependencies, unfamiliar repos, agents in yolo mode. `isolation = "container"` suits an env
-whose day is spent in native builds; it shares the VM's kernel, so an exploit from inside
-reaches the VM ([SECURITY.md](../SECURITY.md#isolation)).
+used all day for native builds, but such a container shares the VM's kernel, so an exploit
+from inside reaches the VM ([SECURITY.md](../SECURITY.md#isolation)).
 
-Under WSL2, umpio turns off the VM's drives, Windows programs and GPU. Podman on macOS runs one
-VM at a time, so umpio's replaces your default podman machine while it runs; `umpio up` asks
-first.
+Under WSL2, umpio turns off the drives, Windows programs and GPU that WSL gives its VM. Podman
+on macOS runs one VM at a time, so umpio's VM replaces your default podman machine while it
+runs, and `umpio up` asks first.
 
 ### Apple's `container`
 
-Every container is a VM of its own, so `isolation` has nothing to choose. The dev VM has no
-network card, as Apple's host-only networks reach every service on the Mac. Its one interface
-is a tun device, whose packets the watcher carries over published sockets to the gate's; the
-gate is 169.254.1.1 and the dev container 169.254.1.2. Without the watcher the env is cut off.
+On Apple's `container`, every container is a VM of its own, so `isolation` has nothing to
+choose. The dev VM has no network card, because Apple's host-only networks reach every service
+on the Mac. Its one interface is a tun device, and the watcher carries that device's packets
+over published sockets to the gate. The gate is 169.254.1.1 and the dev container is
+169.254.1.2. Without the watcher, the env is cut off.
 
-The gate is alone on the env's NAT network, in 10.212.0.0/16 (the vault's is 10.212.0.0/24),
-and reaches the vault through a socket the watcher joins to the vault's. macOS's NAT never
-sends a VM's traffic onto a VPN, so connections under a private-access rule go to the watcher
-and leave from the Mac, following its VPN.
+The gate is alone on the env's NAT network, which is in 10.212.0.0/16 (the vault's network is
+10.212.0.0/24). The gate reaches the vault through a socket that the watcher joins to the
+vault's. macOS's NAT never sends a VM's traffic onto a VPN, so connections under a
+private-access rule go to the watcher and leave from the Mac, following its VPN.
 
 ## Limits
 
-- Outside HTTP(S), only tunnel rules and git over SSH leave an env: run databases inside it.
-  Open egress covers HTTP(S) only.
-- No Docker-in-Docker.
-- An install has at most 127 envs, stopped ones included: each takes a subnet and an ID range.
-- umpio's podman VM has a disk of up to 100 GB that grows and doesn't shrink; a full one stops
-  every env. On Apple's `container`, images and volumes are files on the Mac's disk.
-  `umpio doctor` shows how full it is; `umpio prune` gives back superseded images.
+- Apart from HTTP(S), only traffic under tunnel rules and git over SSH leaves an env, so run
+  databases inside the env. Open egress covers HTTP(S) only.
+- Docker-in-Docker isn't available.
+- An install has at most 127 envs, stopped ones included, because each env takes a subnet and
+  an ID range.
+- umpio's podman VM has a disk of up to 100 GB that grows but doesn't shrink, and a full disk
+  stops every env. On Apple's `container`, images and volumes are files on the Mac's disk.
+  `umpio doctor` shows how full the disk is, and `umpio prune` gives back the space that
+  superseded images take.
 - On Apple's `container`, egress history shows only while the gate runs, and refilling the
   tools volume stops the dev container briefly.
 

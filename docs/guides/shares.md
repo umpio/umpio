@@ -1,8 +1,9 @@
 # Shares
 
-A share keeps a folder up to date in an env as it changes: a folder of this machine, or another
-env's. Each change is written inside the receiving env, so its file watchers (hot reload, test
-watchers, a notebook's autoreload) see it. Nothing it writes there goes back.
+A share keeps a folder up to date in an env as the folder changes. The folder can be on this
+machine or in another env. Each change is written inside the receiving env, so file watchers
+there (hot reload, test watchers, a notebook's autoreload) pick it up. Nothing the receiving env
+writes in the share goes back.
 
 ```console
 $ umpio share add -e prod pipeline --name code
@@ -13,66 +14,66 @@ share code
   remove it    umpio share rm -e prod code
 ```
 
-`umpio share add` takes a folder of this machine (`~/Recordings`), an env (its whole
-`/workspace`) or a folder under it (`pipeline:/workspace/jobs`), into `/shares/<name>` of the
-env named with `-e`. The background watcher relays it while both ends run, and `umpio status`
-says how it is doing.
+`umpio share add` puts a folder at `/shares/<name>` in the env named with `-e`. The folder can be
+on this machine (`~/Recordings`), another env's whole `/workspace`, or a folder under it
+(`pipeline:/workspace/jobs`). The background watcher relays the share while both ends run, and
+`umpio status` shows how it is doing.
 
-Files cross as the source saves them, `.git` included; what `.gitignore` leaves out stays
-behind, and `--exclude` and `--include` adjust that. An edit the receiving env makes to its
-copy is written over at the source's next change. A share has
+Files cross as the source saves them, `.git` included. What `.gitignore` leaves out stays
+behind, and `--exclude` and `--include` adjust that. An edit that the receiving env makes to its
+copy is written over when the source next changes. A share has
 [caps](../configuration.md#shares).
 
 ## A folder of this machine
 
-Data too large for a repository (recordings, datasets), or files dropped in a folder for a
-service in an env:
+Share a folder on this machine for data too large for a repository, such as recordings or
+datasets, or for a folder where you drop files for a service in an env:
 
 ```console
 $ umpio share add -e stt ~/Inbox/audio --name inbox
 ```
 
-A watcher in the env picks each file up as it lands at `/shares/inbox`. The folder is on a disk
-(`/Volumes`, `/mnt`, `/media`, `/srv`) or inside your home folder: never home itself, a
-dot-folder, `~/Library` or a key folder (`.ssh`, `.aws`, …). It is checked whenever the relay
-starts, and key folders inside it never cross.
+A watcher in the env picks each file up as it lands at `/shares/inbox`. The folder has to be on
+a disk (`/Volumes`, `/mnt`, `/media`, `/srv`) or inside your home folder, but never the home
+folder itself, a dot-folder, `~/Library` or a key folder (`.ssh`, `.aws`, …). umpio checks the
+folder whenever the relay starts, and key folders inside it never cross.
 
 ## A folder mounted
 
-`--mount` gives an env the folder itself instead of a copy, both ways:
+`--mount` gives an env the folder itself instead of a copy, for reading and writing:
 
 ```console
 $ umpio share add -e web ~/dev/site --name site --mount
 ```
 
-The env gets every file, `.env`, `.git` and ignored folders included, and what it writes lands
-here unreviewed: a changed `.git/config`, a hook or an `.envrc` runs on your next command here.
-Mount a folder only into an env you trust with it; for an env that only reads it, a relayed
-share does as well ([mounted folders](../../SECURITY.md#mounted-folders)).
+The env gets every file, including `.env`, `.git` and ignored folders, and what it writes lands
+here without review. A changed `.git/config`, a hook or an `.envrc` then runs with your next
+command here. Mount a folder only into an env you trust with it. If the env only reads the
+folder, a relayed share works as well ([mounted folders](../../SECURITY.md#mounted-folders)).
 
-- A file watcher in the env misses edits made here, unless it polls.
-- Names follow the folder's case rule: on a Mac's usual disk, `Readme.md` in the env is
-  `README.md`.
-- On Windows the env can't make a link there or a name Windows tools can't open (`CON`, a
-  trailing dot), nor rename a folder holding a file it has open.
+- A file watcher in the env misses edits made here unless it polls.
+- Names follow the folder's case rule, so on a Mac's usual disk `Readme.md` in the env is the
+  same file as `README.md`.
+- On Windows the env can't make a link in the folder or a name that Windows tools can't open
+  (`CON`, a trailing dot), and it can't rename a folder that holds a file it has open.
 
 ## The env's own folder, mounted
 
-`umpio init --mount` mounts the env's folder at `/workspace` instead of copying it in, as a
-share is mounted:
+`umpio init --mount` mounts the env's folder at `/workspace` the way a share is mounted, instead
+of copying it in:
 
 ```console
 $ umpio init ~/dev/site --mount
 ```
 
-There is nothing to pull. A repo `umpio repo add` clones lands in the folder here; a folder of
-yours beside it is a share of its own (`umpio share add --mount`), not a repo. To mount the
-folder of an env that copies it, `umpio pull`, `umpio rm` the env and run `umpio init --mount`
-again.
+With the folder mounted, there is nothing to pull. A repo that `umpio repo add` clones lands in
+the folder here. To put another folder of yours beside it, make that folder a separate share
+(`umpio share add --mount`) rather than a repo. To mount the folder of an env that copies it,
+run `umpio pull`, then `umpio rm` the env, and run `umpio init --mount` again.
 
 ## Code an agent writes, run against data it must not see
 
-The agent works in one env against fake data; another env, with no agent, holds the data's
+The agent works in one env against fake data, while another env with no agent holds the data's
 credential and runs the code. Production rows stay in the second env.
 
 ```console
@@ -82,8 +83,9 @@ $ umpio share add -e prod pipeline --name code
 $ umpio var set -e prod PYTHONPATH=/shares/code/src
 ```
 
-Give `prod` the data's credential as one the gate adds, which the code there can use but never
-read, and egress to that service only. For Databricks Connect, whose gRPC the gate reads:
+Give `prod` the data's credential as one that the gate adds, so the code there can use it but
+never read it, and allow egress to that service only. For Databricks Connect, whose gRPC the
+gate reads, the credential looks like this:
 
 ```toml
 # prod's env file
@@ -95,10 +97,11 @@ paths = ["/spark.connect.SparkConnectService/*"]
 placeholder_env = { DATABRICKS_TOKEN = "placeholder" }
 ```
 
-Open `prod` in your editor (`umpio open -e prod`) and keep the notebook in its own
-`/workspace`, never in `/shares/code`. With `%load_ext autoreload` and `%autoreload 2`, each cell runs what the agent
-last saved, in the same Spark session. Give the agent schemas or a made-up sample, never rows.
+Open `prod` in your editor (`umpio open -e prod`) and keep the notebook in its `/workspace`,
+never in `/shares/code`. With `%load_ext autoreload` and `%autoreload 2`, each cell runs what
+the agent last saved, in the same Spark session. Give the agent schemas or a made-up sample,
+never rows.
 
-The agent's code can do in `prod` what the credential allows, writes included: give it the
-least it needs. A cluster's own jobs and UDFs run outside the gate, and what you paste from
-`prod` into the agent's chat reaches its model.
+In `prod`, the agent's code can do whatever the credential allows, writes included, so keep the
+credential to the least the code needs. Jobs and UDFs on the cluster run outside the gate, and
+what you paste from `prod` into the agent's chat reaches its model.

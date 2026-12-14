@@ -1,13 +1,13 @@
 # Your settings in every env
 
-Shell config, git aliases, themes and agents' own settings come into every env from one folder
-on this machine. An agent's model, effort and arguments are the env's config instead:
-[Agent settings](agent-settings.md).
+Shell config, git aliases, themes and agents' user settings come into every env from one folder
+on this machine. An agent's model, effort and arguments belong in the env's config instead, as
+[Agent settings](agent-settings.md) describes.
 
 ## How it works
 
-`~/.config/umpio/home/` mirrors an env's home: every `umpio up` copies each file in it to the
-same path in the env's home. `umpio setup` creates the folder.
+The folder `~/.config/umpio/home/` mirrors an env's home. Every `umpio up` copies each file in
+it to the same path in the env's home, and `umpio setup` creates the folder.
 
 ```text
 ~/.config/umpio/home/
@@ -19,35 +19,36 @@ same path in the env's home. `umpio setup` creates the folder.
   .claude/CLAUDE.md
 ```
 
-- A running env takes an edit with `umpio up -e <env>`, and keeps running.
-- The copy overwrites the env's file, so edit on this machine: a change made in the env lasts
-  until the next `up`. A file removed from the folder stays in the envs; delete it there too.
+- A running env takes an edit when you run `umpio up -e <env>`, and keeps running.
+- The copy overwrites the file in the env, and a change made there lasts until the next `up`,
+  so edit on this machine. A file removed from the folder stays in the envs, so delete it there
+  too.
 - Symlinks are followed, so a link into a dotfiles repository copies what it points at. `.git`
   folders are skipped.
-- Files only go in: nothing an env wrote is copied back.
-- Code in the sandbox can read everything there. Keep tokens, credential helpers and rc files
-  that export secrets out; a value the env needs goes through `umpio var` or a credential
-  ([Environment variables](env-vars.md)).
-- Copy config, not programs: install a tool inside the env (`mise use -g <tool>`), where it is
+- Files only go in, and nothing an env wrote is copied back.
+- Code in the sandbox can read every file copied from the folder, so keep out tokens,
+  credential helpers and rc files that export secrets. A value the env needs goes through
+  `umpio var` or a credential ([Environment variables](env-vars.md)).
+- Copy config, not programs. Install a tool inside the env (`mise use -g <tool>`), where it is
   built for the env's system.
 
 ## Shell and prompt
 
-The shell's rc files (`.zshrc`, `.config/fish/`) go here and override the image's system-wide
-defaults ([Shell](../configuration.md#shell)).
+The shell's rc files (`.zshrc`, `.config/fish/`) go in the folder and override the image's
+system-wide defaults ([Shell](../configuration.md#shell)).
 
-A prompt program is installed per env and configured once, in `.config/starship.toml` for
-example. Start it only where it is installed, so a new env's shell opens without an error:
+A prompt program is installed in each env but configured once, in `.config/starship.toml` for
+example. Start it only where it is installed, so that a new env's shell opens without an error:
 
 ```sh
 command -v starship >/dev/null && eval "$(starship init zsh)"
 ```
 
-Leave out lines that name paths or programs of this machine.
+Leave out lines that name this machine's paths or programs.
 
 ## Git
 
-`.gitconfig` carries aliases, diff and merge settings:
+`.gitconfig` carries aliases and diff and merge settings:
 
 ```ini
 [alias]
@@ -57,12 +58,13 @@ Leave out lines that name paths or programs of this machine.
     rebase = true
 ```
 
-`up` sets `user.name` and `user.email` from this machine's git config; a `[user]` section here
-overrides them.
+`up` sets `user.name` and `user.email` from this machine's git config, and a `[user]` section
+in this file overrides them.
 
 ## Terminal workspaces
 
-The ones `umpio open --with` starts run in the env and read their config from its home:
+The terminal workspaces that `umpio open --with` starts run in the env and read their config
+from its home:
 
 | workspace | file                        | theme                                                             |
 | --------- | --------------------------- | ----------------------------------------------------------------- |
@@ -74,20 +76,20 @@ The ones `umpio open --with` starts run in the env and read their config from it
 theme "gruvbox-dark"
 ```
 
-Pick a theme for the terminal's background: on a dark one, zellij's default key tips can be
-hard to read.
+Pick a theme that suits the terminal's background, because on a dark one zellij's default key
+tips can be hard to read.
 
 ## Editors in the env
 
-An editor that runs in the env takes its config the same way, Neovim's in `.config/nvim/`.
-Install it there (`mise use -g neovim`). Its plugins download through the gate:
-`umpio egress --denied` lists a host that was refused.
+An editor that runs in the env gets its config the same way, so Neovim's goes in
+`.config/nvim/`. Install the editor in the env (`mise use -g neovim`). Its plugins download
+through the gate, and `umpio egress --denied` lists any host that was refused.
 
 ## Agents
 
-An agent's user settings are files in the env's home, so they go in the folder. Write short
-ones for the envs: this machine's tend to hold hooks and paths that exist only here. Never copy
-`~/.claude.json`, a login or history.
+An agent's user settings are files in the env's home, so they go in the folder. Write short ones
+for the envs, because the ones on this machine tend to hold hooks and paths that exist only
+here. Never copy `~/.claude.json`, a login or history.
 
 | agent       | files                                                              |
 | ----------- | ------------------------------------------------------------------ |
@@ -102,15 +104,17 @@ ones for the envs: this machine's tend to hold hooks and paths that exist only h
 }
 ```
 
-A script a setting names goes in the folder too (`.claude/statusline.sh`).
+A script that a setting names goes in the folder too (`.claude/statusline.sh`).
 
-A Claude Code plugin's folder (the one holding its `.claude-plugin/plugin.json`) linked into
-`.claude/skills/<name>/` loads as `<name>@skills-dir` in every env, with nothing to install:
+Link a Claude Code plugin's folder, the one holding its `.claude-plugin/plugin.json`, into
+`.claude/skills/<name>/`, and it loads as `<name>@skills-dir` in every env with nothing to
+install:
 
 ```sh
 ln -s ~/dev/skills/plugins/style ~/.config/umpio/home/.claude/skills/style
 ```
 
-Every `up` then merges its own keys into the same files and keeps the rest; set those through
-umpio ([what `up` writes](../agents.md#what-up-writes)). Keep the JSON files plain JSON, without
-comments: `up` can't merge into one it can't read, and warns that the agent is not set up.
+After copying the files, every `up` merges the keys umpio sets into the same files and keeps the
+rest, so set those keys through umpio ([what `up` writes](../agents.md#what-up-writes)). Keep
+the JSON files plain JSON, without comments, because `up` can't merge into a file it can't read,
+and warns that the agent is not set up.

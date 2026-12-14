@@ -1,6 +1,6 @@
 # Install details
 
-The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
+The [README](../README.md) is the overview, and the [guides](guides/README.md) go step by step.
 
 | platform                                     | install                                                                                            |
 | -------------------------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -10,17 +10,18 @@ The overview is the [README](../README.md); step by step, the [guides](guides/RE
 | from source                                  | `just link-dev`, then `umpio-dev setup --build` ([a source build](#a-source-build))                |
 | Windows (Scoop; not yet verified end to end) | `scoop bucket add umpio https://github.com/umpio/scoop-umpio` then `scoop install umpio`           |
 
-Then `umpio setup`, once.
+Then run `umpio setup` once.
 
-The script installs into `~/.local/bin` without root, and checks the download against the
-release's checksums and, with the GitHub CLI logged in, its build provenance. Every release
-carries both: `gh attestation verify <file> --repo umpio/umpio` checks a download by hand. What
-umpio itself downloads, and how its images are signed:
-[SECURITY.md](../SECURITY.md#what-umpio-contacts).
+The script installs into `~/.local/bin` without root. It checks the download against the
+release's checksums and, when the GitHub CLI is logged in, against its build provenance. Every
+release carries both, and `gh attestation verify <file> --repo umpio/umpio` checks a download
+by hand. [SECURITY.md](../SECURITY.md#what-umpio-contacts) covers what umpio itself downloads
+and how its images are signed.
 
 ## Runtimes
 
-`umpio setup` runs envs on a container runtime you installed; it installs none.
+umpio runs envs on a container runtime you have installed, and `umpio setup` doesn't install
+one.
 
 | runtime                                                            | oldest |
 | ------------------------------------------------------------------ | ------ |
@@ -28,36 +29,37 @@ umpio itself downloads, and how its images are signed:
 | [podman](https://podman.io/docs/installation)                      | 5.2    |
 | [Docker](https://docs.docker.com/engine/install/)                  | 28     |
 
-Apple's needs macOS 26 or later on Apple silicon. With several installed, setup asks;
-`umpio setup --runtime podman` (or `container`, `docker`) chooses without asking, and `--yes`
-or a run without a terminal keeps the current one or takes the first. How they differ:
-[Platforms](how-it-works.md#platforms).
+Apple's `container` needs macOS 26 or later on Apple silicon. When several runtimes are
+installed, setup asks which one to use. `umpio setup --runtime podman` (or `container`,
+`docker`) chooses without asking, and `--yes` or a run without a terminal keeps the current
+runtime or takes the first. [Platforms](how-it-works.md#platforms) covers how they differ.
 
 ## Upgrade
 
-`umpio upgrade` updates a script or tarball install; Homebrew (`brew upgrade umpio`) and Scoop
-(`scoop update umpio`) update their own. The next `umpio up` moves each env's gate and the vault
-onto the new release, and `umpio up --recreate` its dev container too, keeping its volumes. What
-changed: [CHANGELOG.md](../CHANGELOG.md).
+`umpio upgrade` updates a script or tarball install, while Homebrew (`brew upgrade umpio`) and
+Scoop (`scoop update umpio`) update the installs they made. The next `umpio up` moves each env's
+gate and the vault onto the new release, and `umpio up --recreate` moves the env's dev container
+too, keeping its volumes. [CHANGELOG.md](../CHANGELOG.md) lists what changed.
 
 ## Uninstall
 
-`umpio uninstall` lists what it removes and asks once: every env, the vault, the images, the
-keychain entries, and umpio's config and data. The binary stays: `brew uninstall umpio`,
-`scoop uninstall umpio`, or delete `~/.local/bin/umpio`.
+`umpio uninstall` lists what it removes and asks once. It removes every env, the vault, the
+images, the keychain entries, and umpio's config and data. The binary stays, and you remove it
+with `brew uninstall umpio`, with `scoop uninstall umpio`, or by deleting `~/.local/bin/umpio`.
 
 ## A source build
 
-A source build runs as `umpio-dev`, an install of its own beside a release in the same VM, with
-its own config, envs, vault and keychain entries; it never touches the release's envs
+A source build runs as `umpio-dev`, a separate install beside a release in the same VM, with its
+own config, envs, vault and keychain entries. It never touches the release's envs
 ([CLAUDE.md](../CLAUDE.md#working-on-this-repo)). `just link-dev` links `umpio-dev` to the
-checkout's debug build. [Moving envs](guides/moving-envs.md#from-a-source-build-to-the-release)
-takes one to the release.
+checkout's debug build, and
+[Moving envs](guides/moving-envs.md#from-a-source-build-to-the-release) covers taking an env
+from it to the release.
 
 ## Tab completion
 
 Completion covers commands, flags, env names, agents, editors, presets, and folders and files
-where a command takes one. Homebrew installs it; otherwise add one line to the shell's startup
+where a command takes one. Homebrew installs it. Otherwise, add one line to the shell's startup
 file:
 
 | shell      | line                                                                                                | file                                    |

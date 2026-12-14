@@ -1,11 +1,12 @@
 # Configuration
 
-The overview is the [README](../README.md); step by step, the [guides](guides/README.md).
+The [README](../README.md) is the overview, and the [guides](guides/README.md) go step by step.
 
-An env's file is `~/.config/umpio/envs/<name>.toml` (on Windows, `~/.config/umpio` is
-`%APPDATA%\umpio\config` throughout). `umpio edit -e <name>` opens it in `$EDITOR` and applies
-it on save; edited any other way, it applies at the next `umpio up`. `version` is a file's
-format (1 when missing): older formats are read, and `umpio doctor --fix` rewrites them.
+Each env has a file at `~/.config/umpio/envs/<name>.toml`. On Windows, `~/.config/umpio` is
+`%APPDATA%\umpio\config` throughout. `umpio edit -e <name>` opens the file in `$EDITOR` and
+applies it when you save, and a file edited any other way applies at the next `umpio up`.
+`version` is the file's format, 1 when missing. umpio reads files in older formats, and
+`umpio doctor --fix` rewrites them.
 
 ```toml
 presets = ["debian", "github", "github-releases", "toolchains", "npm"]   # see ../shared/presets/
@@ -170,10 +171,10 @@ hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 | `cas`, `editor`, `notifications`, `runtime`, `prune_after`, `[sources.*]` |          | yes                                |                                                       |
 | `[needs]`, `[repos.<name>]`                                               |          |                                    | yes ([projects](projects.md#team-settings-umpiotoml)) |
 
-`config.toml` is the lowest layer, the accepted `umpio.toml` comes next, and the env's own file
-wins. Only the env's own file drops what the layers under it give, with `-name` in `presets`,
-`agents` and its `[install]` lists; adding the thing again takes the drop out, and
-`umpio agent rm` writes an agent's.
+`config.toml` is the lowest layer, the accepted `umpio.toml` comes next, and the env's file
+wins. Only the env's file can drop what the layers under it give, with `-name` in `presets`,
+`agents` and its `[install]` lists. Adding the thing again takes the drop out, and
+`umpio agent rm` writes the drop for an agent.
 
 ```toml
 presets = ["debian", "-npm"]  # all but the npm the project's umpio.toml gives
@@ -184,19 +185,19 @@ packages = ["-jq"]            # config.toml's jq, but not in this env
 ```
 
 `umpio config show -e <env>` lists each setting the env applies and marks what `umpio up`
-leaves out: a drop, what the baseline refuses, a rule past its `expires`. `--origin` adds where
-each came from.
+leaves out: a drop, what the baseline refuses, and a rule past its `expires`. `--origin` adds
+where each setting came from.
 
-In `config.toml` alone, `runtime = "container"` runs envs on Apple's `container`
-([install](install.md)), and `prune_after` (default `30d`) is the age at which
-`umpio prune --envs` removes a stopped env. `dangerously_pull_on_stop` needs a folder of this
-machine that is copied, not mounted; `umpio pull --on-stop on|off` writes it
+`runtime` and `prune_after` go only in `config.toml`. `runtime = "container"` runs envs on
+Apple's `container` ([install](install.md)), and `prune_after` (default `30d`) is the age at
+which `umpio prune --envs` removes a stopped env. `dangerously_pull_on_stop` needs a folder on
+this machine that is copied in, not mounted, and `umpio pull --on-stop on|off` writes it
 ([unattended pulls](../SECURITY.md#unattended-pulls)).
 
-Credentials several envs share can be kept once in `config.toml`'s `[library.<name>]`, in the
-same tables but `azure`, and lent to each env whose `uses` names it. An env's own credential
-wins over a library's for the same provider, custom name, git host or GitHub owner; of two
-libraries, the first named wins.
+Credentials that several envs share can be kept once in a `[library.<name>]` in `config.toml`,
+in the same tables as an env file except `azure`, and lent to each env whose `uses` names the
+library. A credential in the env's file wins over a library's for the same provider, custom
+name, git host or GitHub owner, and of two libraries, the one named first wins.
 
 ```toml
 # config.toml
@@ -238,20 +239,21 @@ oauth_token = "op://Private/claude/token"
 
 ## Denies and mutes
 
-- A `[[deny]]` beats every allow: a preset's, a rule's, an approved request's. It applies to
-  the HTTP(S) the gate reads: a tunnel rule can't cover a denied host, and SSH to
-  `[credentials.ssh] hosts` doesn't pass through it.
-- A `[[mute]]` is for telemetry you keep denied. Its denials are still recorded, but stay out of
-  `umpio egress`, the UI, notifications and the offers to allow them; `umpio egress --all` shows
-  them.
+- A `[[deny]]` beats every allow, whether it comes from a preset, a rule or an approved
+  request. A deny applies to the HTTP(S) the gate reads, so a tunnel rule can't cover a denied
+  host, and SSH to `[credentials.ssh] hosts` doesn't pass through one.
+- A `[[mute]]` is for telemetry you keep denied. Its denials are still recorded, but they stay
+  out of `umpio egress`, the UI, notifications and the offers to allow them.
+  `umpio egress --all` shows them.
 
 ## Credentials
 
-Secret refs: `op://…` (1Password CLI, desktop or service account), `vault://mount/path#field`
-(OpenBao / HashiCorp Vault), `keyring:service/account` (OS keychain), `env:NAME`, `file:path`
-(absolute or `~/`). `[credentials.azure]` reads your `az` login itself, with no ref. Sources are
-set in `config.toml`: `?account=<account ID>` on a ref, or `[sources.op] account`, picks one of
-several 1Password accounts, and a service account needs no one at the machine:
+Secret refs take these forms: `op://…` (1Password CLI, desktop or service account),
+`vault://mount/path#field` (OpenBao / HashiCorp Vault), `keyring:service/account` (OS keychain),
+`env:NAME` and `file:path` (absolute or `~/`). `[credentials.azure]` reads your `az` login
+itself, without a ref. Sources are set in `config.toml`. `?account=<account ID>` on a ref, or
+`[sources.op] account`, picks one of several 1Password accounts. A 1Password service account
+needs no one at the machine:
 
 ```toml
 [sources.op]                  # in config.toml
@@ -259,44 +261,48 @@ mode = "service-account"      # default: the desktop app, which asks for Touch I
 service_account_token = "keyring:umpio/op-sa"   # any ref but op://
 ```
 
-`umpio vault reload` reads every secret again after you rotate one. A ref that needs no one
-(`keyring:`, `file:`, `vault://`, a 1Password service account) is read again on its own once an
-upstream refuses the old token, at most every ten minutes; for the others, `umpio logs watcher`
-names the credential to reload.
+After you rotate a secret, `umpio vault reload` reads every secret again. A ref that needs no
+one at the machine (`keyring:`, `file:`, `vault://`, a 1Password service account) is read again
+automatically once an upstream refuses the old token, at most every ten minutes. For the other
+refs, `umpio logs watcher` names the credential to reload.
 
 ### Git
 
-- **GitHub.** `[credentials.github]` takes an App or a fine-grained token, which reaches one
-  owner's repos: write `[[credentials.github]]` once per owner, and each repo's requests get the
-  credential that lists it. An App takes repository permissions such as Contents and Pull
-  requests, and `actions` only as `read` (runs, their logs and artifacts); Workflows, Secrets,
-  Administration and the others that reach CI secrets or account settings are refused
-  ([why](../SECURITY.md#github)).
-- A branch whose commits change a workflow reaches GitHub only through you: [a workflow
-  change](guides/workflow-push.md).
-- GraphQL (`gh pr create`) goes with the first GitHub credential that may write, and allows the
-  mutations in its `graphql_mutations`: by default `createPullRequest` and `updatePullRequest`;
-  `enablePullRequestAutoMerge` lets `gh pr merge --auto` through. The others open pull requests
-  over REST (`gh api repos/<owner>/<repo>/pulls`).
-- **Azure DevOps.** SSH remotes (`git@ssh.dev.azure.com:v3/…`, or a `~/.ssh/config` alias the
-  folder's remotes use) and `*.visualstudio.com` ones are rewritten to `https://dev.azure.com`
-  in the env. Pull requests for its `repos` go over the REST API by repository name: opened,
-  commented on, and their title, description, draft state and target changed; completing them,
-  and votes, stay with you. `az repos pr` names repos by ID, which the gate doesn't match.
-- **Other git hosts.** A `[[credentials.git]]` adds its token to the listed repos' git requests
-  and guards pushes as on GitHub; without a token it fetches public `read_repos`. It covers git,
-  not the forge's API (merge requests), which a `[credentials.custom]` can reach.
-- **Feeds.** Azure DevOps' `feeds` read every feed of their organizations with its token; a
-  `[[credentials.git]]`'s are a Gitea, Forgejo or GitLab instance's; GitHub's are owners whose
-  GitHub Packages take a classic token ([package feeds](guides/package-feeds.md)).
+- **GitHub.** `[credentials.github]` takes an App or a fine-grained token, and either one
+  reaches one owner's repos. Write `[[credentials.github]]` once per owner, and each repo's
+  requests get the credential that lists the repo. An App takes repository permissions such as
+  Contents and Pull requests, and `actions` only as `read` (runs, their logs and artifacts).
+  Workflows, Secrets, Administration and the other permissions that reach CI secrets or account
+  settings are refused ([why](../SECURITY.md#github)).
+- A branch whose commits change a workflow reaches GitHub only through you
+  ([a workflow change](guides/workflow-push.md)).
+- GraphQL requests (`gh pr create`) use the first GitHub credential that may write, and the gate
+  allows the mutations in its `graphql_mutations`. By default those are `createPullRequest` and
+  `updatePullRequest`, and adding `enablePullRequestAutoMerge` lets `gh pr merge --auto`
+  through. For the repos of the other credentials, pull requests go over REST
+  (`gh api repos/<owner>/<repo>/pulls`).
+- **Azure DevOps.** In the env, SSH remotes (`git@ssh.dev.azure.com:v3/…`, or a `~/.ssh/config`
+  alias the folder's remotes use) and `*.visualstudio.com` remotes are rewritten to
+  `https://dev.azure.com`. Pull requests for the credential's `repos` go over the REST API by
+  repository name. The env can open them, comment on them, and change their title, description,
+  draft state and target, while completing them and voting stay with you. `az repos pr` names
+  repos by ID, which the gate doesn't match.
+- **Other git hosts.** A `[[credentials.git]]` adds its token to git requests for the listed
+  repos and guards pushes as on GitHub. Without a token, it fetches public `read_repos`. The
+  credential covers git but not the forge's API (merge requests), which a `[credentials.custom]`
+  can reach.
+- **Feeds.** An Azure DevOps credential's token reads every feed in the organizations its
+  `feeds` name. The `feeds` of a `[[credentials.git]]` belong to a Gitea, Forgejo or GitLab
+  instance, and GitHub's `feeds` name owners whose GitHub Packages take a classic token
+  ([package feeds](guides/package-feeds.md)).
 - **SSH.** Remotes to GitHub, Azure DevOps (with its credential) or a `[[credentials.git]]` host
-  go over HTTPS with those credentials, unless `[credentials.ssh] hosts` names the host; other
-  hosts' SSH remotes need `hosts`. The key isn't limited to repositories: use a deploy key where
-  that matters ([git over SSH](../SECURITY.md#git-over-ssh)).
+  go over HTTPS with those credentials, unless `[credentials.ssh] hosts` names the host. SSH
+  remotes to other hosts need the host in `hosts`. The key isn't limited to repositories, so use
+  a deploy key where that matters ([git over SSH](../SECURITY.md#git-over-ssh)).
 
 ### Azure
 
-What the gate puts the token on, by `access`:
+The gate puts the token on these requests, depending on `access`:
 
 |                                                                          | `access = "read"`  | `access = "write"`                                |
 | ------------------------------------------------------------------------ | ------------------ | ------------------------------------------------- |
@@ -307,18 +313,20 @@ What the gate puts the token on, by `access`:
 | `key_vaults`, `storage_accounts`                                         | GET, HEAD, OPTIONS | every method                                      |
 | Microsoft Graph (`graph = true`)                                         | read               | read                                              |
 
-What gives access, at every scope from the tenant root down: role assignments and definitions,
-PIM's requests and policies, federated identity credentials, Lighthouse delegations, key vault
-access policies and `elevateAccess`. A rule or an approved request that allows more on these
-hosts goes without the token. Resource Graph queries (`az graph query`), a POST outside the
-subscriptions, are refused either way.
+The table's "what gives access" covers these, at every scope from the tenant root down: role
+assignments and definitions, PIM's requests and policies, federated identity credentials,
+Lighthouse delegations, key vault access policies and `elevateAccess`. Where a rule or an
+approved request allows more on these hosts, those requests go without the token. Resource
+Graph queries (`az graph query`), which are a POST outside the subscriptions, are refused under
+either `access`.
 
 ## Servers
 
-`api` names a known API, its inference interface: GET and POST on the endpoints that run a
-model, never what stores data or acts on the account. `methods` narrows them; `paths` beside it
-open too, with every method unless `methods` says. With neither `paths` nor `api`, every path
-under the URL's opens. The APIs are data in [`shared/apis`](../shared/apis).
+`api` names a known API and opens its inference interface, which is GET and POST on the
+endpoints that run a model, never what stores data or acts on the account. `methods` narrows
+those. `paths` beside `api` open too, with every method unless `methods` narrows them. With
+neither `paths` nor `api`, every path under the URL's path opens. The known APIs are data files
+in [`shared/apis`](../shared/apis).
 
 | `api`       | opens                                                                        | stays closed                                                              |
 | ----------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
@@ -326,21 +334,21 @@ under the URL's opens. The APIs are data in [`shared/apis`](../shared/apis).
 | `openai`    | models, chat, completions, responses, embeddings, audio, images, moderations | files, uploads, batches, fine-tuning, assistants, vector stores, realtime |
 | `ollama`    | chat, generate, embeddings, listing and showing models                       | pulls, pushes, creates, copies, deletes, blobs                            |
 
-Agents can start on a server with `anthropic` or `openai`
+Agents can start on a server whose `api` is `anthropic` or `openai`
 ([model servers](guides/model-servers.md)).
 
 ## Shares
 
-A share holds up to 200,000 files or 10 GiB; files past either are skipped. A folder of this
-machine is inside your home folder (never home itself, a dot-folder or `~/Library`) or on a
-disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and never a key folder (`.ssh`, `.aws`, …) or one
-inside it. Only the env's own file names a share, and `umpio import` leaves an archive's out.
-`mount = true` takes no `include` or `exclude`.
+A share holds up to 200,000 files or 10 GiB, and files past either limit are skipped. A folder
+on this machine that you share must be inside your home folder (never home itself, a dot-folder
+or `~/Library`) or on a disk (`/Volumes`, `/mnt`, `/media`, `/srv`), and it is never a key
+folder (`.ssh`, `.aws`, …) or a folder inside one. Only the env's file names a share, and
+`umpio import` leaves out an archive's shares. `mount = true` takes no `include` or `exclude`.
 
 ## CAs
 
-The gate checks every server's certificate against the public roots, and against a CA of yours
-where you name one:
+The gate checks every server's certificate against the public roots, and also against a CA you
+name in one of these places:
 
 | where                                                 | trusted for                                                           |
 | ----------------------------------------------------- | --------------------------------------------------------------------- |
@@ -348,33 +356,34 @@ where you name one:
 | a rule's `ca` (`umpio allow --ca`)                    | that rule's host                                                      |
 | `cas = ["~/certs/company-root.pem"]` in `config.toml` | every host of every env, as a company network that inspects TLS needs |
 
-Never for a public suffix or a host the gate adds a credential on. On macOS `umpio setup` offers
-the roots the Mac trusts beyond the public ones, and keeps that file current. The dev container
-trusts them too, for what reaches it unread (a tunnel); a change restarts it on the next `up`. A
-project asks with `[needs.ca.<name>]` ([projects](projects.md#team-settings-umpiotoml)).
+A `[cas.<name>]` never covers a public suffix or a host the gate adds a credential on. On
+macOS, `umpio setup` offers the roots the Mac trusts beyond the public ones, and keeps the file
+that holds them current. The dev container trusts these CAs too, for what reaches it unread (a
+tunnel), and a change to them restarts the dev container on the next `up`. A project asks for a
+CA with `[needs.ca.<name>]` ([projects](projects.md#team-settings-umpiotoml)).
 
 ## sudo
 
-The env's user has passwordless sudo, so tools and agents install what they need.
-`sudo = false` (`umpio sudo off -e <env>`, or `umpio init --no-sudo`) leaves it no way to root:
-no sudo rule, and the dev container runs with `no-new-privileges`, so `sudo`, `su` and other
-setuid programs gain nothing. System packages then come only through installs you approve
-(`[install] packages`, a package the sandbox requests); toolchains and user installs
-(`npm i -g`, `pipx`) work as before.
+The env's user has passwordless sudo, so tools and agents can install what they need.
+`sudo = false` (`umpio sudo off -e <env>`, or `umpio init --no-sudo`) leaves the user no way to
+root. The env then has no sudo rule, and the dev container runs with `no-new-privileges`, so
+`sudo`, `su` and other setuid programs gain nothing. System packages then come only through
+installs you approve (`[install] packages`, or a package the sandbox requests), while
+toolchains and user installs (`npm i -g`, `pipx`) work as before.
 
-`config.toml` sets it for every env, a `umpio.toml` may turn it off but never on, and the env's
-own setting wins. It applies when the dev container is made anew (`umpio up --recreate`), and
-the self-test checks it at every start. `umpio up` refuses an env with sudo off on Apple's
-`container`, which sets no `no-new-privileges` yet
+`config.toml` sets `sudo` for every env, a `umpio.toml` may turn it off but never on, and the
+env file's setting wins. The setting applies when the dev container is made anew
+(`umpio up --recreate`), and the self-test checks it at every start. `umpio up` refuses an env
+with sudo off on Apple's `container`, which doesn't set `no-new-privileges` yet
 ([apple/container#2162](https://github.com/apple/container/pull/2162)).
 
 ## Organization baseline
 
 Whoever manages the machine can hold every env to a baseline that no env file, `umpio.toml`,
-request or approval loosens: `/Library/Application Support/umpio/baseline.toml` on macOS,
-`/etc/umpio/baseline.toml` on Linux, `%ProgramData%\umpio\baseline.toml` on Windows
-(`<UMPIO_HOME>/baseline.toml` under `UMPIO_HOME`). Every key is optional; without the file
-nothing is held.
+request or approval can loosen. The baseline file is
+`/Library/Application Support/umpio/baseline.toml` on macOS, `/etc/umpio/baseline.toml` on
+Linux and `%ProgramData%\umpio\baseline.toml` on Windows, or `<UMPIO_HOME>/baseline.toml` under
+`UMPIO_HOME`. Every key is optional, and without the file nothing is held.
 
 ```toml
 version = 2
@@ -383,112 +392,117 @@ tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over 
 gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
 ```
 
-`umpio allow`, `umpio approve`, `umpio egress open`, `umpio init` and the UI refuse what it
-holds, naming what it allows instead: one host, or a tunnel's host inspected. What an env
-already has is left out when its config applies, and `umpio up` and `umpio status` name it with
-the command that removes it; a `umpio.toml`'s rules left out show in its review. Under
-`gvisor = true` an env with `isolation = "container"` runs on gVisor, and none starts on a
-runtime without it (Docker, or podman before `umpio setup`). A file that doesn't load stops
-every command that applies a config.
+`umpio allow`, `umpio approve`, `umpio egress open`, `umpio init` and the UI refuse what the
+baseline doesn't allow, and they name what it allows instead: one host, or a tunnel's host
+inspected. Anything an env already has that the baseline doesn't allow is left out when the
+env's config applies, and `umpio up` and `umpio status` name it with the command that removes
+it. A `umpio.toml`'s rules that are left out show in its review. Under `gvisor = true`, an env
+with `isolation = "container"` still runs on gVisor, and no env starts on a runtime without
+gVisor (Docker, or podman before `umpio setup`). A baseline file that doesn't load stops every
+command that applies a config.
 
 ## Toolchains
 
 [mise](https://mise.jdx.dev) runs in the env and reads the project's version files:
 `mise.toml`, `.tool-versions`, `.node-version`/`.nvmrc`, `.python-version`, `.java-version`,
 `.ruby-version`, `go.mod`, `rust-toolchain.toml` and `package.json` (`packageManager`, for yarn
-and pnpm). Anything in mise's registry or an asdf/vfox plugin installs; umpio-base bakes in no
-runtime. Which version wins, lowest first: what an agent needs (Node for Codex),
-`[install.tools]` (layered as above), your own `~/.config/mise` (through
-`~/.config/umpio/home/`), then the project's version files.
+and pnpm). Anything in mise's registry or an asdf/vfox plugin can be installed, and umpio-base
+bakes in no runtime. Versions come from these sources, and each one wins over those before it:
+what an agent needs (Node for Codex), `[install.tools]` (layered as above), your
+`~/.config/mise` (through `~/.config/umpio/home/`), and then the project's version files.
 
-- `umpio init` shows what it found, toolchains with the file that pins each and presets for the
-  registries used, before creating anything. It looks three levels into subfolders, skipping
-  ignored, dependency, build, hidden and sample folders (`examples/`, `fixtures/`,
-  `testdata/`). A runtime needed but pinned nowhere gets Rust stable, Node LTS or Python 3.14,
-  and Java 17 for a Python dependency that runs on it (pyspark). `--preset` and
-  `--tool node=24` override it. Run again in an env's folder, it offers what the project
-  suggests now and the env lacks.
+- Before creating anything, `umpio init` shows what it found: the toolchains with the file that
+  pins each, and presets for the registries the project uses. It looks three levels into
+  subfolders, skipping ignored, dependency, build, hidden and sample folders (`examples/`,
+  `fixtures/`, `testdata/`). A runtime that the project needs but pins nowhere gets Rust stable,
+  Node LTS or Python 3.14, and a Python dependency that runs on Java (pyspark) gets Java 17.
+  `--preset` and `--tool node=24` override what `umpio init` picks. When you run it again in an
+  env's folder, it offers what the project suggests now and the env lacks.
 - `up` installs whatever the project now pins and the env lacks, in every folder that pins
-  something; checked offline, it is quick when nothing changed.
+  something. The check runs offline, so it is quick when nothing changed.
 - `umpio init --tool java=21` (or `java = "21"` under `[install.tools]`) adds a runtime the
-  project names only in prose: Temurin 21; `corretto-21` or `zulu-21` pick another vendor. In
-  the env, `mise use go@1.23` adds one to `mise.toml`.
-- The `toolchains` preset opens runtime downloads (mise metadata, the vendors' servers,
-  read-only), and `github-releases` the files of GitHub releases (Python, Java, Bun, pnpm, aqua
-  tools, npm packages' prebuilt binaries). Both are on by default; without them those hosts open
-  only while installing: pin the version and run `up`, or `sandbox request --tool python@3.13`.
+  project names only in prose. That gives Temurin 21, and `corretto-21` or `zulu-21` picks
+  another vendor. In the env, `mise use go@1.23` adds a runtime to `mise.toml`.
+- The `toolchains` preset opens runtime downloads read-only (mise metadata, the vendors'
+  servers), and `github-releases` opens the files of GitHub releases (Python, Java, Bun, pnpm,
+  aqua tools, npm packages' prebuilt binaries). Both are on by default. Without them, those
+  hosts open only while an install runs, so pin the version and run `up`, or run
+  `sandbox request --tool python@3.13`.
 - The `go` preset opens the module proxy and checksum database only for modules on code hosts
-  and well-known module domains ([the list](../shared/presets/go.toml)). Another host's modules
-  take `umpio allow proxy.golang.org --path '/<host>/**'` and
+  and well-known module domains ([the list](../shared/presets/go.toml)). Modules on another host
+  need `umpio allow proxy.golang.org --path '/<host>/**'` and
   `umpio allow sum.golang.org --path '/lookup/<host>/**'`.
-- Terraform and OpenTofu are found by `.terraform-version`, `.opentofu-version`, `main.tf`,
+- umpio finds Terraform and OpenTofu by `.terraform-version`, `.opentofu-version`, `main.tf`,
   `versions.tf`, `terraform.tf` (or `main.tofu`, `versions.tofu`) and `.terraform.lock.hcl`,
-  whose providers' registry tells the two apart; an exact `required_version` sets the version.
-  Their presets open the registry and the providers' GitHub release downloads. Credentials for
-  `plan` and `apply`: [Azure](guides/azure.md), [cloud APIs](guides/cloud-apis.md); AWS and
-  Google Cloud aren't handled yet.
-- A host an install is denied that no preset names is asked about; a yes saves it to
-  `[install] hosts` and the install runs again (without a terminal,
-  `umpio approve <id> --install-host <host>`). An approved package or tool installs only its own
+  whose providers' registry tells the two apart. An exact `required_version` sets the version.
+  Their presets open the registry and the providers' GitHub release downloads. The
+  [Azure](guides/azure.md) and [cloud APIs](guides/cloud-apis.md) guides cover credentials for
+  `plan` and `apply`, and AWS and Google Cloud aren't handled yet.
+- When an install is denied a host that no preset names, umpio asks you about it. A yes saves
+  the host to `[install] hosts` and runs the install again (without a terminal,
+  `umpio approve <id> --install-host <host>`). An approved package or tool installs only its
   part, so a tool that fails holds no package back.
 - `npm i -g` and `pipx` install into `~/.local/bin`, which persists with the home volume, as do
   mise's toolchains.
 
-Verified by hand, from `umpio init` to a build or test run: npm, Yarn 1 and 4, pnpm, pip, uv,
-Poetry, Cargo, Go, Java (pyspark with `--tool java=21`), Terraform and OpenTofu (`init` and
-`plan`), and a Rust + Yarn + uv monorepo. Other toolchains are untested
+The toolchains verified by hand, from `umpio init` to a build or test run, are npm, Yarn 1 and
+4, pnpm, pip, uv, Poetry, Cargo, Go, Java (pyspark with `--tool java=21`), Terraform and
+OpenTofu (`init` and `plan`), and a Rust + Yarn + uv monorepo. Other toolchains are untested
 ([ROADMAP.md](../ROADMAP.md)).
 
 ## Shell
 
-`umpio shell` and editor terminals start the dev user's login shell: your machine's own (fish,
-zsh or bash), or `shell = "zsh"` in `config.toml` or an env's file. umpio-base ships
-system-wide defaults for all three: fzf (ctrl-r history, ctrl-t files, alt-c cd), mise and
-completion, and for zsh autosuggestions, syntax highlighting and a `user@env` prompt with the
-git branch. Your own rc files override them; they, your git settings and agents' settings go in
-`~/.config/umpio/home/`, copied into every env's home on `up`
+`umpio shell` and editor terminals start the dev user's login shell. That is the same shell as
+on your machine (fish, zsh or bash), unless `config.toml` or an env file names one, as in
+`shell = "zsh"`. umpio-base ships system-wide defaults for all three: fzf (ctrl-r history,
+ctrl-t files, alt-c cd), mise and completion, and for zsh also autosuggestions, syntax
+highlighting and a `user@env` prompt with the git branch. Your rc files override these
+defaults. They go in `~/.config/umpio/home/` with your git settings and agents' settings, and
+that folder is copied into every env's home on `up`
 ([your settings in every env](guides/your-settings.md)).
 
 ## Editors
 
 Editors connect over SSH through the runtime, with no network port. The host entries live in
-`~/.config/umpio/ssh_config`, updated on `umpio up` and `rm`; one line at the top of
+`~/.config/umpio/ssh_config`, which `umpio up` and `rm` update. One line at the top of
 `~/.ssh/config`, above every `Host` block, makes every env reachable as `umpio-<env>`:
 
 ```text
 Include ~/.config/umpio/ssh_config
 ```
 
-`umpio open` launches an editor on `umpio-<env>:/workspace`: `umpio open zed` (or `code`,
-`cursor`), else `editor = "zed"` in `config.toml`, else the first one installed. Its window runs
-on your machine; its language servers, extensions, tasks and terminals run in the sandbox, so
-install extensions in the remote window. The first `open` prints a one-time editor setting so
-the editor installs its remote server from your machine. `--with ssh` prints the connection for
-anything else (JetBrains Gateway, Neovim). Don't open the folder in a host editor instead: its
+`umpio open` launches an editor on `umpio-<env>:/workspace`. The editor is the one you name
+(`umpio open zed`, or `code`, `cursor`), else the one `config.toml` names with
+`editor = "zed"`, else the first one installed. The editor's window runs on your machine, while
+its language servers, extensions, tasks and terminals run in the sandbox, so install extensions
+in the remote window. The first `open` prints a one-time editor setting so that the editor
+installs its remote server from your machine. `--with ssh` prints the connection for anything
+else (JetBrains Gateway, Neovim). Don't open the folder in a host editor instead, because its
 language servers would run project code outside the sandbox.
 
 `umpio open --with <name>` runs a terminal workspace in the env instead: herdr, zellij, tmux, or
-claude-squad where `/workspace` is one git repository. mise installs it on first use, and it
-attaches your terminal in `/workspace`. Its agents are processes of the env, and its session
-outlives the terminal, so the same command reattaches.
+claude-squad where `/workspace` is one git repository. mise installs the tool on first use, and
+the tool attaches your terminal in `/workspace`. Its agents are processes of the env, and its
+session outlives the terminal, so the same command reattaches.
 
-Sessions keep your terminal's `TERM`: where the env has no terminfo entry for it, your machine's
-is installed in the env user's `~/.terminfo`, else the session gets `xterm-256color`. The
-sandbox side refuses SSH agent forwarding and reverse port forwards, so a session can't reach
-back to your machine.
+Sessions keep your terminal's `TERM`. Where the env has no terminfo entry for it, your
+machine's entry is installed in the env user's `~/.terminfo`, and failing that the session gets
+`xterm-256color`. The sandbox side refuses SSH agent forwarding and reverse port forwards, so a
+session can't reach back to your machine.
 
 ## Notifications
 
-The background watcher shows a desktop notification:
+The background watcher shows a desktop notification in each of these cases:
 
-- for each new access request;
-- for the first denial at each host, gathered at most every 30 seconds;
-- when an agent whose hooks report it ([agents](agents.md)) is done with its turn or waits on
-  you, at most every ten seconds an env;
-- when the disk that holds envs runs low;
-- when a stop of an env set to pull on stop, an idle stop or one that went unseen, pulled its
-  files: how many, into which folder, how many were held back.
+- A new access request arrives.
+- A host is denied for the first time. New hosts are gathered into one notification at most
+  every 30 seconds.
+- An agent whose hooks report it ([agents](agents.md)) is done with its turn or waits on you.
+  These notifications come at most every ten seconds per env.
+- The disk that holds envs runs low.
+- An env set to pull on stop pulled its files after an idle stop or a stop that went unseen. The
+  notification says how many files were pulled, into which folder, and how many were held back.
 
-Desktop notifications are macOS and Linux only; Linux needs `notify-send`. Where they are off
-(`notifications = false` in `config.toml`) or missing, as on Windows, the bell in `umpio ui`
-gives browser notifications for requests.
+Desktop notifications work only on macOS and Linux, and Linux needs `notify-send`. Where they
+are off (`notifications = false` in `config.toml`) or missing, as on Windows, the bell in
+`umpio ui` gives browser notifications for requests.
