@@ -75,10 +75,11 @@
       <main>
         <h1>How umpio compares</h1>
         <p class="lede">
-          umpio beside the two standard ways to give a project a dev environment of its own:
-          Dev Containers on your machine, and GitHub Codespaces in GitHub's cloud. What each puts
-          between the project's code and your machine, and what crosses. Each cell comes from the
-          tool's own documentation, checked on 14 December 2026.
+          This page puts umpio next to the two usual ways of giving a project its own dev
+          environment: Dev Containers, which run locally, and GitHub Codespaces, which runs in
+          GitHub's cloud. The table shows what each one puts between the project's code and the
+          host, and what still gets through. Every cell comes from each tool's
+          documentation, which I last checked on 14 December 2026.
         </p>
 
         <div class="halo-card wide">
@@ -93,125 +94,112 @@
             </thead>
             <tbody>
               <tr>
-                <td>The code runs in</td>
+                <td>Isolation</td>
                 <td data-l="umpio">
-                  a container per env on gVisor, in umpio's own VM (podman); a VM per env on
-                  Apple's <code>container</code>; a plain container on Docker
+                  gVisor container in a dedicated VM (podman); a VM per env (Apple's
+                  <code>container</code>); plain container (Docker)
                 </td>
                 <td data-l="Dev Containers">
-                  a container in Docker on your machine; on a Mac or Windows, in Docker Desktop's
-                  VM
+                  plain container; on macOS and Windows, inside Docker Desktop's VM
                 </td>
-                <td data-l="Codespaces">a container in a VM of its own, in GitHub's cloud</td>
+                <td data-l="Codespaces">container in a dedicated cloud VM</td>
               </tr>
               <tr>
-                <td>Past the container</td>
-                <td data-l="umpio">
-                  on podman, umpio's VM: the other envs and the vault, none of your folders
-                </td>
+                <td>Behind it</td>
+                <td data-l="umpio">umpio's VM (podman): other envs and the vault, no host folders</td>
                 <td data-l="Dev Containers">
-                  Docker Desktop's VM, which shares <code>/Users</code>, <code>/Volumes</code> and
-                  <code>/tmp</code> by default. Enhanced Container Isolation guards it: off by
-                  default, with Docker Business
+                  Docker Desktop's VM, sharing <code>/Users</code>, <code>/Volumes</code> and
+                  <code>/tmp</code> by default; Enhanced Container Isolation optional, Docker
+                  Business only
                 </td>
-                <td data-l="Codespaces">the codespace's VM, then GitHub's cloud; nothing of yours</td>
+                <td data-l="Codespaces">GitHub's cloud, no path to the local machine</td>
               </tr>
               <tr>
-                <td>Your project</td>
+                <td>Project files</td>
                 <td data-l="umpio">
-                  copied in; what the env writes comes back through <code>umpio pull</code>,
-                  judged file by file. Or mounted, both ways, when you choose
+                  copied in, changes reviewed file by file on <code>umpio pull</code>; or
+                  mounted two-way if you choose
                 </td>
-                <td data-l="Dev Containers">
-                  your folder bind-mounted, both ways; or a repository cloned into a volume
-                </td>
+                <td data-l="Dev Containers">two-way bind mount, or a clone in a volume</td>
                 <td data-l="Codespaces">
-                  the repository cloned in the VM; your work leaves by <code>git push</code>
+                  cloned in the VM; changes leave by <code>git push</code>
                 </td>
               </tr>
               <tr>
                 <td>Network</td>
                 <td data-l="umpio">
-                  only its gate: rules per host, read-only unless you allow writes, by method and
+                  rule-based egress control: per host, read-only by default, down to method and
                   path
                 </td>
-                <td data-l="Dev Containers">open, as for any Docker container</td>
-                <td data-l="Codespaces">open outward; inward only the ports you forward</td>
+                <td data-l="Dev Containers">unrestricted</td>
+                <td data-l="Codespaces">unrestricted outbound; inbound on forwarded ports</td>
               </tr>
               <tr>
-                <td>Your tokens</td>
+                <td>Credentials</td>
                 <td data-l="umpio">
-                  in a vault outside the env; the gate adds them, code inside sees placeholders
+                  kept in a vault outside the env, injected by the gate; code sees placeholders
                 </td>
                 <td data-l="Dev Containers">
-                  your SSH agent forwarded and your git credential helper reused, automatically;
-                  your <code>.gitconfig</code> copied in
+                  SSH agent forwarding, the host's git credential helper and
+                  <code>.gitconfig</code>, on by default
                 </td>
                 <td data-l="Codespaces">
-                  a GitHub token for the repository, new at each start, and your Codespaces
-                  secrets as variables: code inside reads both
+                  repository-scoped GitHub token and Codespaces secrets, as environment variables
+                  readable by code
                 </td>
               </tr>
               <tr>
-                <td>New access</td>
+                <td>Access requests</td>
                 <td data-l="umpio">
-                  the env asks for a host, an install or a variable; you answer in the terminal or
-                  the UI
+                  hosts, installs and variables, which you approve in the terminal or the UI
                 </td>
-                <td data-l="Dev Containers">nothing asks: the network is open</td>
-                <td data-l="Codespaces">
-                  other repositories, which you approve as the codespace is made
-                </td>
+                <td data-l="Dev Containers">none, the network is open</td>
+                <td data-l="Codespaces">extra repositories, which you approve at creation</td>
               </tr>
               <tr>
-                <td>Root inside</td>
+                <td>Root</td>
                 <td data-l="umpio">sudo, unless <code>sudo = false</code></td>
-                <td data-l="Dev Containers">
-                  the image's choice; Microsoft's base images have a user with sudo
-                </td>
-                <td data-l="Codespaces">the default image has a user with sudo</td>
+                <td data-l="Dev Containers">per image; sudo in Microsoft's base images</td>
+                <td data-l="Codespaces">sudo in the default image</td>
               </tr>
               <tr>
                 <td>Docker inside</td>
                 <td data-l="umpio">no</td>
                 <td data-l="Dev Containers">
-                  a feature: a daemon in the container, or your Docker's socket mounted into it
+                  as a feature: Docker-in-Docker, or the host's socket mounted
                 </td>
                 <td data-l="Codespaces">in the default image</td>
               </tr>
               <tr>
-                <td>Set up from</td>
+                <td>Configuration</td>
                 <td data-l="umpio">
-                  the project's version files: toolchains installed with their hosts open only
-                  meanwhile
+                  the project's version files; toolchain hosts open only during installs
                 </td>
                 <td data-l="Dev Containers">
-                  <code>devcontainer.json</code>: an image or a Dockerfile, plus features
+                  <code>devcontainer.json</code>: an image or Dockerfile, plus features
                 </td>
                 <td data-l="Codespaces">
-                  the same <code>devcontainer.json</code>; without one, an image with most
-                  languages
+                  <code>devcontainer.json</code>; without one, a universal image
                 </td>
               </tr>
               <tr>
-                <td>Runs on</td>
+                <td>Platforms</td>
                 <td data-l="umpio">macOS, Linux, Windows; podman, Docker or Apple's <code>container</code></td>
                 <td data-l="Dev Containers">
-                  macOS and Windows with Docker Desktop, Linux with Docker; other runtimes may work,
-                  unsupported
+                  Docker Desktop on macOS and Windows, Docker on Linux; other runtimes unsupported
                 </td>
-                <td data-l="Codespaces">GitHub's cloud, from a browser or an editor</td>
+                <td data-l="Codespaces">GitHub's cloud; a browser or a connected editor</td>
               </tr>
               <tr>
                 <td>Cost, licence</td>
                 <td data-l="umpio">free; MIT</td>
                 <td data-l="Dev Containers">
-                  free; Docker Desktop is paid from 250 people or $10 million a year. The VS Code
-                  extension isn't open source
+                  free; Docker Desktop paid from 250 employees or $10M revenue; VS Code extension
+                  proprietary
                 </td>
                 <td data-l="Codespaces">
-                  a GitHub account; 120 hours and 15 GB a month free for a personal one, then by
-                  the hour
+                  GitHub account; 120 hours and 15 GB a month free on personal accounts, then
+                  metered
                 </td>
               </tr>
             </tbody>
@@ -219,73 +207,85 @@
         </div>
 
         <h2 id="dependency">What a bad dependency gets</h2>
-        <p>A package's install script runs in each, as you. What it can reach:</p>
+        <p>
+          Say a package you install has a malicious install script. It runs inside the
+          environment, and this is what it can reach in each one.
+        </p>
         <ul class="know">
           <li>
-            <strong>Dev Containers:</strong> your folder, written straight back; your SSH agent,
-            so every repository your key opens; your git credentials; and the internet to send
-            them to.
+            <strong>Dev Containers:</strong> it can write to the project folder, and the writes
+            land on the host straight away. The forwarded SSH agent opens every repository that
+            key can open, the host's git credentials are readable, and the open internet carries
+            them anywhere.
           </li>
           <li>
-            <strong>Codespaces:</strong> the repository's token, which writes where you can, your
-            Codespaces secrets, and the internet. Nothing of your machine.
+            <strong>Codespaces:</strong> it gets the codespace's GitHub token for the
+            repository and the Codespaces secrets, and the internet is open. Nothing on the
+            local machine is within its reach.
           </li>
           <li>
-            <strong>umpio:</strong> a copy of the project, placeholders for your tokens, and the
-            hosts the env's rules allow, by method and path. Every other host it tries shows in
-            the UI and <code>umpio egress</code>, and your folder changes only when you pull.
+            <strong>umpio:</strong> it gets a copy of the project and placeholders instead of
+            credentials, and it can reach only the hosts the env's rules allow, down to method and
+            path. Every other host it tries shows up in the UI and in <code>umpio egress</code>,
+            and nothing in the project folder changes until you pull.
           </li>
         </ul>
 
         <h2 id="boundary">Containers or VMs</h2>
         <p>
-          What stands between the code and your machine is the kernel that code talks to, and what
-          it takes to get past it.
+          The real boundary between the code and the host is the kernel that the code talks to,
+          and what an attacker would need in order to get past it.
         </p>
         <div class="three">
           <section class="halo-card">
             <h3>A plain container</h3>
             <p>
-              The code talks to the kernel everything else in its VM, or your Linux machine, runs
-              on. One kernel exploit gets it out. Dev Containers, and umpio on Docker or with
-              <code>isolation = "container"</code> for fast native builds.
+              The code talks to the same kernel as everything else in its VM, or on a Linux host,
+              so a single kernel exploit is enough to get out. Dev Containers work this way, and
+              so does umpio on Docker, or with <code>isolation = "container"</code> for fast
+              native builds.
             </p>
           </section>
           <section class="halo-card">
             <h3>gVisor</h3>
             <p>
-              The code talks to a kernel that runs as a program, and the real kernel hears only a
-              short, filtered list of calls from it: getting out takes a bug in each. umpio's
-              default on podman. Tools that touch many files pay for it: a debug
-              <code>cargo build</code> took 54 s against 31 s in a plain container (below).
+              The code talks to a kernel that runs as an ordinary program, and that program passes
+              only a short, filtered list of calls on to the real kernel. To get out, an attacker
+              needs a bug in both. This is umpio's default on podman. The price is speed for tools
+              that touch many files: a debug <code>cargo build</code> took 54 s, against 31 s in a
+              plain container.
             </p>
           </section>
           <section class="halo-card">
             <h3>A VM</h3>
             <p>
-              The code has a kernel of its own; getting out takes a bug in the hypervisor or a
-              device it offers, such as a shared folder. Everything Linux runs, runs, Docker
-              included. Codespaces, and umpio on Apple's <code>container</code>. Each VM holds
-              memory of its own.
+              The code gets a kernel to itself. To escape, it needs a bug in the hypervisor or in
+              a device the hypervisor exposes, such as a shared folder. Anything that runs on
+              Linux works here, including Docker. Codespaces uses VMs, and so does umpio on
+              Apple's <code>container</code>. The cost is memory, since every VM reserves its
+              share.
             </p>
           </section>
         </div>
         <p>
-          Google built gVisor to run strangers' code, and AWS built Firecracker, a VM monitor, for
-          the same: neither is plainly the stronger. What differs more is what lies past the
-          boundary. Past a codespace's VM is GitHub's cloud, with nothing of your machine. Past a
-          dev container on a Mac is Docker Desktop's VM, which shares your home folder. Past gVisor,
-          umpio's podman envs have umpio's VM, which holds the other envs and the vault but none
-          of your folders. On Apple's <code>container</code> each env is a VM with no network
-          card, and its gate and the vault are VMs of their own.
+          Both designs come from running strangers' code at scale. Google built gVisor for that,
+          and AWS built Firecracker, a VM monitor, for the same job, so neither is plainly the
+          stronger. What matters more is what sits behind the boundary if something does get
+          through. Behind a codespace's VM is GitHub's cloud, with nothing from the local machine.
+          A dev container on a Mac sits in Docker Desktop's VM, which shares the host's home
+          folder. umpio's podman envs run in umpio's VM, which holds the other envs and the vault
+          but no host folders. And on Apple's <code>container</code>, each env is a VM without a
+          network card,
+          while its gate and the vault run in separate VMs.
         </p>
 
         <h2 id="measured">Measured on a MacBook</h2>
         <p>
-          umpio's own repository, a Rust workspace with a SvelteKit UI, on an M4 Pro: umpio 0.9.2
-          on Apple's <code>container</code> and on podman, and Dev Containers (its CLI, 0.92) on
-          Colima, a Docker VM like Docker Desktop's. Each had 5 CPUs and at least 8 GB. Seconds;
-          for the builds, the faster of two runs.
+          I timed the umpio repository, a Rust workspace with a SvelteKit UI, on an M4 Pro
+          MacBook. umpio 0.9.2 ran on Apple's <code>container</code> and on podman, and Dev
+          Containers (version 0.92 of its CLI) ran on Colima, a Docker VM much like Docker
+          Desktop's. Every setup got 5 CPUs and at least 8 GB of memory. Times are in seconds, and
+          for the builds I kept the faster of two runs.
         </p>
         <div class="halo-card wide">
           <table class="compare tools runs">
@@ -349,38 +349,41 @@
             </tbody>
           </table>
           <p class="aside">
-            A first start had the images present: umpio's installed Node, Rust, Yarn and just,
-            Dev Containers' built its image's Node layer. On Apple's <code>container</code> an env
-            and its gate are VMs of their own, and under gVisor the env carries its own kernel:
-            the memory each env costs. umpio's images come to 0.97 GB, and each env installs its
-            toolchains (1.7 GB here); the Dev Containers image with Rust and Node is 5.1 GB,
-            shared by the containers made from it.
+            Every first start began with the images already pulled. umpio then installed Node,
+            Rust, Yarn and just, while Dev Containers built the Node layer of its image. The memory
+            column follows from how each one runs an env. On Apple's <code>container</code>, an
+            env and its gate are separate VMs, and under gVisor every env carries its own kernel,
+            whereas plain containers share one. umpio's images take 0.97 GB, and each env installs
+            its toolchains on top, 1.7 GB for this project. The Dev Containers image with Rust and
+            Node is 5.1 GB, but every container made from it shares that.
           </p>
           <p class="aside">
-            Mounting your folder, Dev Containers' default, costs it half again; on the container's
-            own disk it builds as fast as umpio on Apple's <code>container</code>. gVisor costs
-            nearly double where tools touch many files. Codespaces runs on GitHub's machines, not
-            measured here.
+            Mounting the project folder is the Dev Containers default, and it made the builds
+            roughly 50%
+            slower. With the project on the container's own disk, Dev Containers built as fast as
+            umpio on Apple's <code>container</code>. gVisor nearly doubles the time of builds that
+            touch many files. I didn't measure Codespaces, since it runs on GitHub's machines.
           </p>
         </div>
 
         <h2 id="choose">When another is the better choice</h2>
         <ul class="know">
           <li>
-            <strong>Dev Containers</strong>, for code you trust: the team's
-            <code>devcontainer.json</code> as it is, Docker inside, your editor's own support, and
-            nothing new to install.
+            Choose <strong>Dev Containers</strong> for code you trust. The team's
+            <code>devcontainer.json</code> works as it is, Docker runs inside, the major editors
+            support it directly, and there is nothing new to install.
           </li>
           <li>
-            <strong>Codespaces</strong>, for nothing of your machine in reach and no runtime on
-            it: a VM per codespace, ready in a browser, for a repository you trust with its token
-            and your secrets.
+            Choose <strong>Codespaces</strong> when nothing on the local machine should be within
+            reach, or when it has no container runtime. Each codespace gets a VM and opens in a
+            browser, which suits a repository you trust with its token and the Codespaces
+            secrets.
           </li>
           <li>
-            <strong>umpio</strong>, for code you haven't read (new dependencies, agents with their
-            prompts off), on your own machine with no account: your folder stays yours until you
-            pull, tokens stay outside, rules go finer than hosts, and the env asks instead of
-            failing.
+            Choose <strong>umpio</strong> for code nobody has read yet, such as new dependencies
+            or agents running with their permission prompts off, locally and without an account.
+            The project folder changes only when you pull, credentials stay outside the env, rules
+            go finer than whole hosts, and the env asks you for access instead of failing.
           </li>
         </ul>
 
