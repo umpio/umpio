@@ -827,3 +827,77 @@ footer p {
     left: calc(50% - 0.45rem);
   }
 }
+
+/* compare.html: the tools side by side, one row per question */
+
+.compare.tools {
+  font-size: 0.9rem;
+}
+
+.compare.tools td:first-child {
+  width: 15%;
+}
+
+.compare.tools th:nth-child(2),
+.compare.tools td:nth-child(2) {
+  background: var(--halo-accent-soft);
+}
+
+.compare.tools th,
+.compare.tools td {
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+
+/* Columns of prose need the width: below it, one tool a line. */
+@media (max-width: 760px) {
+  .compare.tools thead {
+    display: none;
+  }
+
+  .compare.tools tr {
+    display: grid;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--halo-border);
+  }
+
+  .compare.tools td {
+    width: auto;
+    padding: 0.2rem 0.5rem;
+    border: 0;
+  }
+
+  .compare.tools td:first-child {
+    width: auto;
+    font-weight: 600;
+  }
+
+  .compare.tools td + td::before {
+    content: attr(data-l) ": ";
+    font-weight: 600;
+  }
+}
+
+/* compare.html, measured: one row per setup, the rows of umpio marked */
+.compare.tools.runs td:first-child {
+  width: 24%;
+}
+
+.compare.tools.runs th:nth-child(2),
+.compare.tools.runs td:nth-child(2) {
+  background: none;
+}
+
+.compare.tools.runs tr.ours td {
+  background: var(--halo-accent-soft);
+}
+
+.compare.tools.runs ~ .aside + .aside {
+  margin-top: 0.6rem;
+}
+
+@media (max-width: 760px) {
+  .compare.tools.runs td:first-child {
+    width: auto;
+  }
+}

@@ -1,0 +1,455 @@
+<!doctype html>
+<!-- A page to share as a link: umpio beside the standard dev environments, each claim from
+     their own docs on the date it names. Check them again before changing a cell. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>umpio: how it compares</title>
+    <meta
+      name="description"
+      content="umpio beside Dev Containers and GitHub Codespaces: what each isolates, what a bad dependency gets in each, containers or VMs, and when another is the better choice."
+    />
+    <link rel="canonical" href="https://umpio.dev/compare" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="umpio" />
+    <meta property="og:url" content="https://umpio.dev/compare" />
+    <meta property="og:title" content="umpio: how it compares" />
+    <meta
+      property="og:description"
+      content="umpio beside Dev Containers and GitHub Codespaces, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+    />
+    <meta property="og:image" content="https://umpio.dev/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="627" />
+    <meta
+      property="og:image:alt"
+      content="A jar in large pixels with a firefly lit inside it, over the name umpio."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="umpio: how it compares" />
+    <meta
+      name="twitter:description"
+      content="umpio beside Dev Containers and GitHub Codespaces, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+    />
+    <meta name="twitter:image" content="https://umpio.dev/og.png" />
+
+    <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="page feature">
+      <header>
+        <a class="halo-wordmark" href="./" aria-label="umpio"
+          ><svg
+            class="glyph"
+            viewBox="0 0 64 64"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 9h22M21 14h22" stroke-width="3" />
+            <path
+              d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
+              stroke-width="3"
+            />
+            <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
+            <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" /></svg
+          >umpio<span class="accent">.</span></a
+        >
+        <nav aria-label="umpio elsewhere">
+          <a href="https://github.com/umpio/umpio#readme">Docs</a>
+          <a href="https://github.com/umpio/umpio/releases">Releases</a>
+          <a href="https://github.com/umpio/umpio">Source</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>How umpio compares</h1>
+        <p class="lede">
+          umpio beside the two standard ways to give a project a dev environment of its own:
+          Dev Containers on your machine, and GitHub Codespaces in GitHub's cloud. What each puts
+          between the project's code and your machine, and what crosses. Each cell comes from the
+          tool's own documentation, checked on 14 December 2026.
+        </p>
+
+        <div class="halo-card wide">
+          <table class="compare tools">
+            <thead>
+              <tr>
+                <th></th>
+                <th>umpio</th>
+                <th>Dev Containers</th>
+                <th>GitHub Codespaces</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The code runs in</td>
+                <td data-l="umpio">
+                  a container per env on gVisor, in umpio's own VM (podman); a VM per env on
+                  Apple's <code>container</code>; a plain container on Docker
+                </td>
+                <td data-l="Dev Containers">
+                  a container in Docker on your machine; on a Mac or Windows, in Docker Desktop's
+                  VM
+                </td>
+                <td data-l="Codespaces">a container in a VM of its own, in GitHub's cloud</td>
+              </tr>
+              <tr>
+                <td>Past the container</td>
+                <td data-l="umpio">
+                  on podman, umpio's VM: the other envs and the vault, none of your folders
+                </td>
+                <td data-l="Dev Containers">
+                  Docker Desktop's VM, which shares <code>/Users</code>, <code>/Volumes</code> and
+                  <code>/tmp</code> by default. Enhanced Container Isolation guards it: off by
+                  default, with Docker Business
+                </td>
+                <td data-l="Codespaces">the codespace's VM, then GitHub's cloud; nothing of yours</td>
+              </tr>
+              <tr>
+                <td>Your project</td>
+                <td data-l="umpio">
+                  copied in; what the env writes comes back through <code>umpio pull</code>,
+                  judged file by file. Or mounted, both ways, when you choose
+                </td>
+                <td data-l="Dev Containers">
+                  your folder bind-mounted, both ways; or a repository cloned into a volume
+                </td>
+                <td data-l="Codespaces">
+                  the repository cloned in the VM; your work leaves by <code>git push</code>
+                </td>
+              </tr>
+              <tr>
+                <td>Network</td>
+                <td data-l="umpio">
+                  only its gate: rules per host, read-only unless you allow writes, by method and
+                  path
+                </td>
+                <td data-l="Dev Containers">open, as for any Docker container</td>
+                <td data-l="Codespaces">open outward; inward only the ports you forward</td>
+              </tr>
+              <tr>
+                <td>Your tokens</td>
+                <td data-l="umpio">
+                  in a vault outside the env; the gate adds them, code inside sees placeholders
+                </td>
+                <td data-l="Dev Containers">
+                  your SSH agent forwarded and your git credential helper reused, automatically;
+                  your <code>.gitconfig</code> copied in
+                </td>
+                <td data-l="Codespaces">
+                  a GitHub token for the repository, new at each start, and your Codespaces
+                  secrets as variables: code inside reads both
+                </td>
+              </tr>
+              <tr>
+                <td>New access</td>
+                <td data-l="umpio">
+                  the env asks for a host, an install or a variable; you answer in the terminal or
+                  the UI
+                </td>
+                <td data-l="Dev Containers">nothing asks: the network is open</td>
+                <td data-l="Codespaces">
+                  other repositories, which you approve as the codespace is made
+                </td>
+              </tr>
+              <tr>
+                <td>Root inside</td>
+                <td data-l="umpio">sudo, unless <code>sudo = false</code></td>
+                <td data-l="Dev Containers">
+                  the image's choice; Microsoft's base images have a user with sudo
+                </td>
+                <td data-l="Codespaces">the default image has a user with sudo</td>
+              </tr>
+              <tr>
+                <td>Docker inside</td>
+                <td data-l="umpio">no</td>
+                <td data-l="Dev Containers">
+                  a feature: a daemon in the container, or your Docker's socket mounted into it
+                </td>
+                <td data-l="Codespaces">in the default image</td>
+              </tr>
+              <tr>
+                <td>Set up from</td>
+                <td data-l="umpio">
+                  the project's version files: toolchains installed with their hosts open only
+                  meanwhile
+                </td>
+                <td data-l="Dev Containers">
+                  <code>devcontainer.json</code>: an image or a Dockerfile, plus features
+                </td>
+                <td data-l="Codespaces">
+                  the same <code>devcontainer.json</code>; without one, an image with most
+                  languages
+                </td>
+              </tr>
+              <tr>
+                <td>Runs on</td>
+                <td data-l="umpio">macOS, Linux, Windows; podman, Docker or Apple's <code>container</code></td>
+                <td data-l="Dev Containers">
+                  macOS and Windows with Docker Desktop, Linux with Docker; other runtimes may work,
+                  unsupported
+                </td>
+                <td data-l="Codespaces">GitHub's cloud, from a browser or an editor</td>
+              </tr>
+              <tr>
+                <td>Cost, licence</td>
+                <td data-l="umpio">free; MIT</td>
+                <td data-l="Dev Containers">
+                  free; Docker Desktop is paid from 250 people or $10 million a year. The VS Code
+                  extension isn't open source
+                </td>
+                <td data-l="Codespaces">
+                  a GitHub account; 120 hours and 15 GB a month free for a personal one, then by
+                  the hour
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="dependency">What a bad dependency gets</h2>
+        <p>A package's install script runs in each, as you. What it can reach:</p>
+        <ul class="know">
+          <li>
+            <strong>Dev Containers:</strong> your folder, written straight back; your SSH agent,
+            so every repository your key opens; your git credentials; and the internet to send
+            them to.
+          </li>
+          <li>
+            <strong>Codespaces:</strong> the repository's token, which writes where you can, your
+            Codespaces secrets, and the internet. Nothing of your machine.
+          </li>
+          <li>
+            <strong>umpio:</strong> a copy of the project, placeholders for your tokens, and the
+            hosts the env's rules allow, by method and path. Every other host it tries shows in
+            the UI and <code>umpio egress</code>, and your folder changes only when you pull.
+          </li>
+        </ul>
+
+        <h2 id="boundary">Containers or VMs</h2>
+        <p>
+          What stands between the code and your machine is the kernel that code talks to, and what
+          it takes to get past it.
+        </p>
+        <div class="three">
+          <section class="halo-card">
+            <h3>A plain container</h3>
+            <p>
+              The code talks to the kernel everything else in its VM, or your Linux machine, runs
+              on. One kernel exploit gets it out. Dev Containers, and umpio on Docker or with
+              <code>isolation = "container"</code> for fast native builds.
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>gVisor</h3>
+            <p>
+              The code talks to a kernel that runs as a program, and the real kernel hears only a
+              short, filtered list of calls from it: getting out takes a bug in each. umpio's
+              default on podman. Tools that touch many files pay for it: a debug
+              <code>cargo build</code> took 54 s against 31 s in a plain container (below).
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>A VM</h3>
+            <p>
+              The code has a kernel of its own; getting out takes a bug in the hypervisor or a
+              device it offers, such as a shared folder. Everything Linux runs, runs, Docker
+              included. Codespaces, and umpio on Apple's <code>container</code>. Each VM holds
+              memory of its own.
+            </p>
+          </section>
+        </div>
+        <p>
+          Google built gVisor to run strangers' code, and AWS built Firecracker, a VM monitor, for
+          the same: neither is plainly the stronger. What differs more is what lies past the
+          boundary. Past a codespace's VM is GitHub's cloud, with nothing of your machine. Past a
+          dev container on a Mac is Docker Desktop's VM, which shares your home folder. Past gVisor,
+          umpio's podman envs have umpio's VM, which holds the other envs and the vault but none
+          of your folders. On Apple's <code>container</code> each env is a VM with no network
+          card, and its gate and the vault are VMs of their own.
+        </p>
+
+        <h2 id="measured">Measured on a MacBook</h2>
+        <p>
+          umpio's own repository, a Rust workspace with a SvelteKit UI, on an M4 Pro: umpio 0.9.2
+          on Apple's <code>container</code> and on podman, and Dev Containers (its CLI, 0.92) on
+          Colima, a Docker VM like Docker Desktop's. Each had 5 CPUs and at least 8 GB. Seconds;
+          for the builds, the faster of two runs.
+        </p>
+        <div class="halo-card wide">
+          <table class="compare tools runs">
+            <thead>
+              <tr>
+                <th></th>
+                <th>First start</th>
+                <th>Start again</th>
+                <th><code>yarn install</code>, empty cache / cached</th>
+                <th><code>vite build</code></th>
+                <th><code>cargo build</code>, debug</th>
+                <th>Memory per env, idle</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="ours">
+                <td>umpio, Apple's <code>container</code></td>
+                <td data-l="First start">23</td>
+                <td data-l="Start again">5.7</td>
+                <td data-l="yarn install">3.9 / 1.4</td>
+                <td data-l="vite build">1.5</td>
+                <td data-l="cargo build">27.9</td>
+                <td data-l="Memory">275 MB</td>
+              </tr>
+              <tr class="ours">
+                <td>umpio, podman with gVisor</td>
+                <td data-l="First start">25.6</td>
+                <td data-l="Start again">3.6</td>
+                <td data-l="yarn install">6.6 / 2.4</td>
+                <td data-l="vite build">3.2</td>
+                <td data-l="cargo build">54.2</td>
+                <td data-l="Memory">235 MB</td>
+              </tr>
+              <tr class="ours">
+                <td>umpio, podman, a plain container</td>
+                <td data-l="First start">17.5</td>
+                <td data-l="Start again">1.9</td>
+                <td data-l="yarn install">3.8 / 1.7</td>
+                <td data-l="vite build">2.2</td>
+                <td data-l="cargo build">30.7</td>
+                <td data-l="Memory">3 MB</td>
+              </tr>
+              <tr>
+                <td>Dev Containers, folder mounted</td>
+                <td data-l="First start">40.5</td>
+                <td data-l="Start again">0.9</td>
+                <td data-l="yarn install">6.2 / 4.1</td>
+                <td data-l="vite build">3.1</td>
+                <td data-l="cargo build">41.7</td>
+                <td data-l="Memory">under 1 MB</td>
+              </tr>
+              <tr>
+                <td>Dev Containers, on its own disk</td>
+                <td data-l="First start">the same</td>
+                <td data-l="Start again">the same</td>
+                <td data-l="yarn install">3.3 / 1.3</td>
+                <td data-l="vite build">2.0</td>
+                <td data-l="cargo build">28.1</td>
+                <td data-l="Memory">the same</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="aside">
+            A first start had the images present: umpio's installed Node, Rust, Yarn and just,
+            Dev Containers' built its image's Node layer. On Apple's <code>container</code> an env
+            and its gate are VMs of their own, and under gVisor the env carries its own kernel:
+            the memory each env costs. umpio's images come to 0.97 GB, and each env installs its
+            toolchains (1.7 GB here); the Dev Containers image with Rust and Node is 5.1 GB,
+            shared by the containers made from it.
+          </p>
+          <p class="aside">
+            Mounting your folder, Dev Containers' default, costs it half again; on the container's
+            own disk it builds as fast as umpio on Apple's <code>container</code>. gVisor costs
+            nearly double where tools touch many files. Codespaces runs on GitHub's machines, not
+            measured here.
+          </p>
+        </div>
+
+        <h2 id="choose">When another is the better choice</h2>
+        <ul class="know">
+          <li>
+            <strong>Dev Containers</strong>, for code you trust: the team's
+            <code>devcontainer.json</code> as it is, Docker inside, your editor's own support, and
+            nothing new to install.
+          </li>
+          <li>
+            <strong>Codespaces</strong>, for nothing of your machine in reach and no runtime on
+            it: a VM per codespace, ready in a browser, for a repository you trust with its token
+            and your secrets.
+          </li>
+          <li>
+            <strong>umpio</strong>, for code you haven't read (new dependencies, agents with their
+            prompts off), on your own machine with no account: your folder stays yours until you
+            pull, tokens stay outside, rules go finer than hosts, and the env asks instead of
+            failing.
+          </li>
+        </ul>
+
+        <h2 id="sources">Sources</h2>
+        <ul class="links read">
+          <li>
+            <a href="https://code.visualstudio.com/docs/devcontainers/containers">Dev Containers</a>
+            <span>
+              <a href="https://code.visualstudio.com/remote/advancedcontainers/sharing-git-credentials"
+                >git credentials</a
+              >,
+              <a href="https://code.visualstudio.com/docs/remote/faq">licence</a>,
+              <a href="https://github.com/devcontainers/images/tree/main/src/base-debian"
+                >base image</a
+              >
+            </span>
+          </li>
+          <li>
+            <a href="https://docs.docker.com/desktop/settings-and-maintenance/settings/"
+              >Docker Desktop</a
+            >
+            <span>
+              file sharing,
+              <a
+                href="https://docs.docker.com/enterprise/security/hardened-desktop/enhanced-container-isolation/"
+                >Enhanced Container Isolation</a
+              >,
+              <a href="https://docs.docker.com/subscription/desktop-license/">licence</a>
+            </span>
+          </li>
+          <li>
+            <a href="https://docs.github.com/en/codespaces/reference/security-in-github-codespaces"
+              >GitHub Codespaces</a
+            >
+            <span>
+              security,
+              <a
+                href="https://docs.github.com/en/codespaces/managing-your-codespaces/managing-repository-access-for-your-codespaces"
+                >repository access</a
+              >,
+              <a href="https://docs.github.com/en/billing/concepts/product-billing/github-codespaces"
+                >billing</a
+              >,
+              <a href="https://github.com/devcontainers/images/tree/main/src/universal"
+                >default image</a
+              >
+            </span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md">umpio</a>
+            <span>
+              how it works, and the
+              <a href="https://github.com/umpio/umpio/blob/main/SECURITY.md">threat model</a>
+            </span>
+          </li>
+        </ul>
+        <p class="aside">
+          A cell out of date or wrong?
+          <a href="https://github.com/umpio/umpio/issues">Open an issue</a> with a link to the
+          docs that say otherwise.
+        </p>
+      </main>
+
+      <footer>
+        <p>This is a personal hobby project in beta, maintained on a best-effort basis.</p>
+        <p>
+          MIT licensed. <a href="https://github.com/umpio/umpio">github.com/umpio/umpio</a>
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>
