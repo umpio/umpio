@@ -827,3 +827,53 @@ footer p {
     left: calc(50% - 0.45rem);
   }
 }
+
+/* compare.html: four tools side by side, one row per question */
+
+.compare.four {
+  font-size: 0.9rem;
+}
+
+.compare.four td:first-child {
+  width: 13%;
+}
+
+.compare.four th:nth-child(2),
+.compare.four td:nth-child(2) {
+  background: var(--halo-accent-soft);
+}
+
+.compare.four th,
+.compare.four td {
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+
+/* Four columns of prose need the width: below it, one tool a line. */
+@media (max-width: 860px) {
+  .compare.four thead {
+    display: none;
+  }
+
+  .compare.four tr {
+    display: grid;
+    padding: 0.6rem 0;
+    border-bottom: 1px solid var(--halo-border);
+  }
+
+  .compare.four td {
+    width: auto;
+    padding: 0.2rem 0.5rem;
+    border: 0;
+  }
+
+  .compare.four td:first-child {
+    width: auto;
+    font-weight: 600;
+  }
+
+  .compare.four td + td::before {
+    content: attr(data-l) ": ";
+    font-weight: 600;
+  }
+}

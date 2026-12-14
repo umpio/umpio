@@ -1,0 +1,323 @@
+<!doctype html>
+<!-- A page to share as a link: umpio beside the other agent sandboxes, each claim from their own
+     docs on the date it names. Check them again before changing a cell. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>umpio: how it compares</title>
+    <meta
+      name="description"
+      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox: what each isolates, what crosses, containers or VMs, and when another is the better choice."
+    />
+    <link rel="canonical" href="https://umpio.dev/compare" />
+    <link rel="icon" href="favicon.svg" type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f0f0f0" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f0f0f" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="article" />
+    <meta property="og:site_name" content="umpio" />
+    <meta property="og:url" content="https://umpio.dev/compare" />
+    <meta property="og:title" content="umpio: how it compares" />
+    <meta
+      property="og:description"
+      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+    />
+    <meta property="og:image" content="https://umpio.dev/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="627" />
+    <meta
+      property="og:image:alt"
+      content="A jar in large pixels with a firefly lit inside it, over the name umpio."
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="umpio: how it compares" />
+    <meta
+      name="twitter:description"
+      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+    />
+    <meta name="twitter:image" content="https://umpio.dev/og.png" />
+
+    <link rel="preload" href="fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="page feature">
+      <header>
+        <a class="halo-wordmark" href="./" aria-label="umpio"
+          ><svg
+            class="glyph"
+            viewBox="0 0 64 64"
+            fill="none"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 9h22M21 14h22" stroke-width="3" />
+            <path
+              d="M23 14v4c-5.5 2.5-9 6.5-9 12.5V48a7 7 0 0 0 7 7h22a7 7 0 0 0 7-7V30.5c0-6-3.5-10-9-12.5v-4"
+              stroke-width="3"
+            />
+            <path d="M20 45V30.5c0-2.3.8-4.7 4.9-6.7" stroke-width="2.5" stroke-opacity=".45" />
+            <circle cx="32" cy="38" r="7" fill="#f78f08" stroke="none" /></svg
+          >umpio<span class="accent">.</span></a
+        >
+        <nav aria-label="umpio elsewhere">
+          <a href="https://github.com/umpio/umpio#readme">Docs</a>
+          <a href="https://github.com/umpio/umpio/releases">Releases</a>
+          <a href="https://github.com/umpio/umpio">Source</a>
+        </nav>
+      </header>
+
+      <main>
+        <h1>How umpio compares</h1>
+        <p class="lede">
+          Four ways to run a coding agent so it can't take everything you have: what each puts
+          between the agent and your machine, and what crosses. Each cell comes from the tool's
+          own documentation, checked on 14 December 2026.
+        </p>
+
+        <div class="halo-card wide">
+          <table class="compare four">
+            <thead>
+              <tr>
+                <th></th>
+                <th>umpio</th>
+                <th>isolagent</th>
+                <th>Docker Sandboxes</th>
+                <th>Claude Code's Bash sandbox</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>The agent runs in</td>
+                <td data-l="umpio">
+                  a container per env on gVisor, in umpio's own VM (podman); a VM per env on
+                  Apple's <code>container</code>; a plain container on Docker
+                </td>
+                <td data-l="isolagent">a microVM per sandbox</td>
+                <td data-l="Docker Sandboxes">a microVM per sandbox</td>
+                <td data-l="Claude Code">
+                  your machine; its shell commands under the system's sandbox
+                </td>
+              </tr>
+              <tr>
+                <td>A security boundary</td>
+                <td data-l="umpio">yes; weakest on Docker's plain containers</td>
+                <td data-l="isolagent">yes</td>
+                <td data-l="Docker Sandboxes">yes, the microVM</td>
+                <td data-l="Claude Code">
+                  no, by its own docs: a malicious repository can get around it
+                </td>
+              </tr>
+              <tr>
+                <td>Your project</td>
+                <td data-l="umpio">
+                  copied in; what the env writes comes back through <code>umpio pull</code>,
+                  judged file by file. Or mounted, both ways, when you choose
+                </td>
+                <td data-l="isolagent">shared live: the agent's writes are in your folder at once</td>
+                <td data-l="Docker Sandboxes">
+                  mounted live at the same path, or a private clone of a read-only mount
+                </td>
+                <td data-l="Claude Code">
+                  commands write in the project and a temporary folder, and read most of your
+                  files
+                </td>
+              </tr>
+              <tr>
+                <td>Network</td>
+                <td data-l="umpio">
+                  only its gate: rules per host, read-only unless you allow writes, by method and
+                  path
+                </td>
+                <td data-l="isolagent">no network card; an allow list of hosts</td>
+                <td data-l="Docker Sandboxes">
+                  a host proxy, deny by default; the defaults include wildcards such as
+                  <code>*.googleapis.com</code>
+                </td>
+                <td data-l="Claude Code">
+                  asks before a command reaches a host you haven't allowed, unless permissions are
+                  bypassed
+                </td>
+              </tr>
+              <tr>
+                <td>Your tokens</td>
+                <td data-l="umpio">
+                  in a vault outside the env; the gate adds them, code inside sees placeholders
+                </td>
+                <td data-l="isolagent">on the host; stand-ins inside, the real one added for its host</td>
+                <td data-l="Docker Sandboxes">
+                  added by the host proxy; the values never enter the VM
+                </td>
+                <td data-l="Claude Code">
+                  the common key folders hidden; npm, GitHub CLI, git and variables readable
+                </td>
+              </tr>
+              <tr>
+                <td>New access</td>
+                <td data-l="umpio">
+                  the agent asks over MCP for a host, an install or a variable; you answer in the
+                  terminal or the UI
+                </td>
+                <td data-l="isolagent">you read the egress log and allow</td>
+                <td data-l="Docker Sandboxes">you set the policy (<code>sbx policy</code>)</td>
+                <td data-l="Claude Code">a permission prompt for each new host</td>
+              </tr>
+              <tr>
+                <td>Root inside</td>
+                <td data-l="umpio">sudo, unless <code>sudo = false</code></td>
+                <td data-l="isolagent">no root, no sudo</td>
+                <td data-l="Docker Sandboxes">sudo</td>
+                <td data-l="Claude Code">runs as you</td>
+              </tr>
+              <tr>
+                <td>Docker inside</td>
+                <td data-l="umpio">no</td>
+                <td data-l="isolagent">rootless Docker in the image</td>
+                <td data-l="Docker Sandboxes">a daemon of its own per sandbox</td>
+                <td data-l="Claude Code">not in its docs</td>
+              </tr>
+              <tr>
+                <td>Toolchains</td>
+                <td data-l="umpio">
+                  from the project's version files, installed with their hosts open only meanwhile
+                </td>
+                <td data-l="isolagent">a Dockerfile per agent setup</td>
+                <td data-l="Docker Sandboxes">kits, or the agent installs with sudo</td>
+                <td data-l="Claude Code">your machine's</td>
+              </tr>
+              <tr>
+                <td>Hosts</td>
+                <td data-l="umpio">macOS, Linux, Windows; podman, Docker or Apple's <code>container</code></td>
+                <td data-l="isolagent">Apple silicon, x86_64 Linux with KVM, Windows 11 under WSL2</td>
+                <td data-l="Docker Sandboxes">Apple silicon, Windows 11, Ubuntu 24.04 or later with KVM</td>
+                <td data-l="Claude Code">macOS, Linux, WSL2</td>
+              </tr>
+              <tr>
+                <td>Account, licence</td>
+                <td data-l="umpio">none; MIT</td>
+                <td data-l="isolagent">none; Apache 2.0</td>
+                <td data-l="Docker Sandboxes">a Docker sign-in; free to use locally</td>
+                <td data-l="Claude Code">part of Claude Code</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="boundary">Containers or VMs</h2>
+        <p>
+          What stands between the agent's code and your machine is the kernel that code talks to,
+          and what it takes to get past it.
+        </p>
+        <div class="three">
+          <section class="halo-card">
+            <h3>A plain container</h3>
+            <p>
+              The code talks to the kernel everything else in its VM, or your Linux machine, runs
+              on. One kernel exploit gets it out. umpio on Docker, or with
+              <code>isolation = "container"</code> for fast native builds.
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>gVisor</h3>
+            <p>
+              The code talks to a kernel that runs as a program, and the real kernel hears only a
+              short, filtered list of calls from it: getting out takes a bug in each. umpio's
+              default on podman. Tools that touch many files pay for it: a debug
+              <code>cargo build</code> took 36 s against 21 s.
+            </p>
+          </section>
+          <section class="halo-card">
+            <h3>A VM</h3>
+            <p>
+              The code has a kernel of its own; getting out takes a bug in the hypervisor or a
+              device it offers, such as the shared folder. Everything Linux runs, runs, Docker
+              included. isolagent, Docker Sandboxes, and umpio on Apple's
+              <code>container</code>. Each VM holds memory of its own.
+            </p>
+          </section>
+        </div>
+        <p>
+          The two are how clouds run strangers' code: Google built gVisor for it, AWS built
+          Firecracker, a VM monitor. Neither is plainly the stronger. What differs more is what
+          lies past the boundary. Past a VM per sandbox is your machine itself, through the program
+          running the VM. Past gVisor, umpio's podman envs have umpio's VM, which holds the other
+          envs and the vault but none of your folders, and then that VM's boundary. On Apple's
+          <code>container</code> each env is a VM with no network card, and its gate and the vault
+          are VMs of their own.
+        </p>
+
+        <h2 id="choose">When another is the better choice</h2>
+        <ul class="know">
+          <li>
+            <strong>Claude Code's Bash sandbox</strong> catches an agent's mistakes with no setup:
+            a write outside the project, a host you didn't expect. Its docs say it isn't meant to
+            hold off a malicious repository.
+          </li>
+          <li>
+            <strong>Docker Sandboxes</strong>, for Docker inside each sandbox, sandboxes in Docker's
+            cloud, or network policies an organization sets for everyone.
+          </li>
+          <li>
+            <strong>isolagent</strong>, for a VM per agent with no root in it and Docker inside, on
+            Apple silicon or Linux with KVM, where the agent writing straight into your folder is
+            what you want.
+          </li>
+          <li>
+            <strong>umpio</strong>, for code you haven't read (new dependencies, agents with their
+            prompts off): your folder stays yours until you pull, rules go finer than hosts, the
+            agent asks instead of failing, credentials go past tokens (GitHub Apps, Azure, Azure
+            DevOps, package feeds, an SSH key that never leaves the vault), on the container
+            runtime you already have.
+          </li>
+        </ul>
+
+        <h2 id="sources">Sources</h2>
+        <ul class="links read">
+          <li>
+            <a href="https://isolagent.dev/">isolagent</a>
+            <span>
+              its site and
+              <a href="https://isolagent.dev/manual.html">manual</a>
+            </span>
+          </li>
+          <li>
+            <a href="https://docs.docker.com/ai/sandboxes/security/">Docker Sandboxes</a>
+            <span>
+              security,
+              <a href="https://docs.docker.com/ai/sandboxes/architecture/">architecture</a>,
+              <a href="https://docs.docker.com/ai/sandboxes/install/">install</a>
+            </span>
+          </li>
+          <li>
+            <a href="https://code.claude.com/docs/en/sandboxing">Claude Code</a>
+            <span>Bash sandboxing overview</span>
+          </li>
+          <li>
+            <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md">umpio</a>
+            <span>
+              how it works, and the
+              <a href="https://github.com/umpio/umpio/blob/main/SECURITY.md">threat model</a>
+            </span>
+          </li>
+        </ul>
+        <p class="aside">
+          A cell out of date or wrong?
+          <a href="https://github.com/umpio/umpio/issues">Open an issue</a> with a link to the
+          docs that say otherwise.
+        </p>
+      </main>
+
+      <footer>
+        <p>This is a personal hobby project in beta, maintained on a best-effort basis.</p>
+        <p>
+          MIT licensed. <a href="https://github.com/umpio/umpio">github.com/umpio/umpio</a>
+        </p>
+      </footer>
+    </div>
+  </body>
+</html>
