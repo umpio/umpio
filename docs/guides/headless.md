@@ -80,6 +80,42 @@ Envs that stayed anyway go with `umpio prune --envs`: it removes stopped envs no
 $ umpio prune --envs --match 'job-*' --older-than 7d
 ```
 
+## Several at once
+
+Each task in an env of its own: envs share no files or network, and runs in different envs
+don't wait on each other. A folder here belongs to one env, so envs for tasks side by side
+clone the repository inside instead, and each task pushes its work as a branch.
+
+```sh
+#!/bin/sh
+# ~/jobs/batch.sh: every task in ~/jobs/tasks at once, each in a fresh env
+cd ~/jobs || exit 1
+for task in tasks/*.md; do
+  env=job-$(basename "$task" .md)
+  umpio init acme/web --name "$env" --agent claude \
+    --credential oauth_token=keyring:umpio/claude --yes --no-up &&
+    umpio repo auth -e "$env" acme/web --access push --token keyring:umpio/github &&
+    umpio run -e "$env" claude --prompt-file "$task" --timeout 1h --rm \
+      --output "out/$env.md" &
+done
+wait
+```
+
+A fresh env installs its toolchains first. Envs kept for the next task start again in
+seconds: make them once, end each run with `--down` instead of `--rm`, and have each task
+start its branch from `origin/main`, as a kept env holds what its last task left.
+
+| a Rust and Node project, Apple's `container`, an M4 Pro | one env | four at once |
+| ------------------------------------------------------- | ------- | ------------ |
+| a first start, its toolchains installed                 | 23 s    | 51 s         |
+| a start again                                           | 5.7 s   | 9.5 s        |
+| memory, idle: the env's VM and its gate's               | 275 MB  | 1.1 GB       |
+
+Each env also holds its toolchains on disk (1.7 GB here) and its build output, and the agent
+takes memory as it works. An install has at most 127 envs, and on podman they share umpio's
+VM and its disk of up to 100 GB (`umpio doctor` shows how full). That is a few dozen agents
+on one machine; more, across machines, is a job for a CI system or a cloud sandbox.
+
 ## Smaller requests
 
 A [model server](model-servers.md) reads every request's system prompt and tools before it

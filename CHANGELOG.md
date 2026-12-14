@@ -14,6 +14,8 @@ release may break.
   names the credential's own setting.
 - Under load, the gate could open a new connection to the vault for a credential instead of
   reusing the one it keeps open.
+- Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
+  `container already exists`: they now wait for the first to start it.
 
 ## [0.9.2] - 2026-12-10
 

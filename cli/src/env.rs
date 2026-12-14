@@ -161,8 +161,10 @@ const VAULT_SOCKETS: &str = shared::identity::VAULT_SOCKETS_DIR;
 const APPLE_VAULT_SOCKET: &str = shared::dir!(vault_sockets, "vault.sock");
 
 /// The vault from its image `image_id`, its egress network and its socket volume, and what it
-/// holds once it answers.
+/// holds once it answers. `up`s at once make one vault: each waits on [`vault_lock`] while
+/// another makes or starts it, then finds it running.
 fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
+    let _held = vault_lock(&ctx.paths)?;
     let rt = &ctx.rt;
     let apple = rt.flavor == Flavor::Apple;
     let net = names::vault_out_net();
@@ -218,6 +220,15 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
     start_or_create(ctx, &spec, image_id, None)?;
     wait_until(Duration::from_secs(20), || ctl::vault_status(rt).ok())
         .context("vault did not come up")
+}
+
+/// The install's lock on starting its vault (`<data>/vault.lock`), held until the vault answers.
+fn vault_lock(paths: &Paths) -> Result<std::fs::File> {
+    std::fs::create_dir_all(&paths.data)
+        .with_context(|| format!("create {}", paths.data.display()))?;
+    let lock = std::fs::File::create(paths.data.join("vault.lock"))?;
+    lock.lock().context("lock the vault's start")?;
+    Ok(lock)
 }
 
 /// The NAT network `net`. On Apple, one on another subnet, or one whose subnet can't be read,
@@ -2437,6 +2448,36 @@ mod tests {
         std::fs::create_dir_all(ctx.paths.envs_dir()).unwrap();
         std::fs::write(ctx.paths.env_config("web"), text).unwrap();
         ctx
+    }
+
+    /// An `up` that finds another starting the vault asks the runtime nothing until that is
+    /// done, so `up`s at once make one vault.
+    #[cfg(unix)]
+    #[test]
+    fn an_up_waits_while_another_starts_the_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_path_buf();
+        let paths = Paths {
+            config: d.join("config"),
+            data: d.join("data"),
+        };
+        let held = vault_lock(&paths).unwrap();
+        let ctx = Ctx::new(
+            paths,
+            GlobalConfig::default(),
+            crate::runtime::recording(&d, ""),
+        );
+        // Not scoped: the vault never answers this runtime, and the test needn't wait for it.
+        std::thread::spawn(move || start_vault(&ctx, "").is_ok());
+        std::thread::sleep(Duration::from_millis(300));
+        let argv = d.join("argv.log");
+        assert!(
+            !argv.exists(),
+            "it asked the runtime while the vault was being started"
+        );
+        drop(held);
+        let asked = wait_until(Duration::from_secs(10), || argv.exists().then_some(()));
+        assert!(asked.is_ok(), "it never went on once the vault was started");
     }
 
     #[test]
