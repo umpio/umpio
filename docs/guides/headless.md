@@ -82,9 +82,10 @@ $ umpio prune --envs --match 'job-*' --older-than 7d
 
 ## Several at once
 
-Each task in an env of its own: envs share no files or network, and runs in different envs
-don't wait on each other. A folder here belongs to one env, so envs for tasks side by side
-clone the repository inside instead, and each task pushes its work as a branch.
+To run several tasks at the same time, give each one an env of its own. Envs share no files
+or network, and a run in one env never waits for a run in another. A folder on your machine
+can belong to only one env, so for tasks side by side the envs clone the repository inside
+instead, and each task pushes its work as a branch.
 
 ```sh
 #!/bin/sh
@@ -101,20 +102,24 @@ done
 wait
 ```
 
-A fresh env installs its toolchains first. Envs kept for the next task start again in
-seconds: make them once, end each run with `--down` instead of `--rm`, and have each task
-start its branch from `origin/main`, as a kept env holds what its last task left.
+A fresh env installs its toolchains before the agent starts, and that takes most of its
+first start. If you run tasks often, keep the envs instead: create them once and end each
+run with `--down` rather than `--rm`, and they start again in a few seconds. A kept env still
+holds whatever its last task left behind, so have every task start its branch from
+`origin/main`.
 
-| a Rust and Node project, Apple's `container`, an M4 Pro | one env | four at once |
-| ------------------------------------------------------- | ------- | ------------ |
-| a first start, its toolchains installed                 | 23 s    | 51 s         |
-| a start again                                           | 5.7 s   | 9.5 s        |
-| memory, idle: the env's VM and its gate's               | 275 MB  | 1.1 GB       |
+| Measured on an M4 Pro with Apple's `container`, a Rust and Node project | one env | four at once |
+| ----------------------------------------------------------------------- | ------- | ------------ |
+| first start, with the toolchains installed                              | 23 s    | 51 s         |
+| start again                                                             | 5.7 s   | 9.5 s        |
+| memory while idle (the env's VM and its gate's)                         | 275 MB  | 1.1 GB       |
 
-Each env also holds its toolchains on disk (1.7 GB here) and its build output, and the agent
-takes memory as it works. An install has at most 127 envs, and on podman they share umpio's
-VM and its disk of up to 100 GB (`umpio doctor` shows how full). That is a few dozen agents
-on one machine; more, across machines, is a job for a CI system or a cloud sandbox.
+Each env also keeps its own toolchains on disk (1.7 GB for this project) along with its
+build output, and the agent itself needs memory while it works. One install can have at most
+127 envs, and on podman they all share umpio's VM and its disk of up to 100 GB, which
+`umpio doctor` reports on. In practice that means a few dozen agents on one machine. For
+more than that, spread across several machines, a CI system or a cloud sandbox is the better
+tool.
 
 ## Smaller requests
 
