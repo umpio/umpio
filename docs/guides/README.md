@@ -9,7 +9,8 @@ Step by step, for a task. Every command is in [commands](../commands.md), and th
   before your yes.
 - [Several repositories in one env](multi-repo.md): from the command line or a team's
   launchpad.
-- [Headless runs](headless.md): `umpio run` for scripts and schedules, up to a pull request.
+- [Headless runs](headless.md): `umpio run` for scripts and schedules, up to a pull request,
+  and several at once.
 - [A workflow change](workflow-push.md): commits that change CI, pushed from your machine.
 - [Azure](azure.md): `az`, terraform and the SDKs as a managed identity.
 - [Cloud APIs](cloud-apis.md): Hetzner, UpCloud, DigitalOcean and Cloudflare.

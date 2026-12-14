@@ -80,6 +80,47 @@ Envs that stayed anyway go with `umpio prune --envs`: it removes stopped envs no
 $ umpio prune --envs --match 'job-*' --older-than 7d
 ```
 
+## Several at once
+
+To run several tasks at the same time, give each one an env of its own. Envs share no files
+or network, and a run in one env never waits for a run in another. A folder on your machine
+can belong to only one env, so for tasks side by side the envs clone the repository inside
+instead, and each task pushes its work as a branch.
+
+```sh
+#!/bin/sh
+# ~/jobs/batch.sh: every task in ~/jobs/tasks at once, each in a fresh env
+cd ~/jobs || exit 1
+for task in tasks/*.md; do
+  env=job-$(basename "$task" .md)
+  umpio init acme/web --name "$env" --agent claude \
+    --credential oauth_token=keyring:umpio/claude --yes --no-up &&
+    umpio repo auth -e "$env" acme/web --access push --token keyring:umpio/github &&
+    umpio run -e "$env" claude --prompt-file "$task" --timeout 1h --rm \
+      --output "out/$env.md" &
+done
+wait
+```
+
+A fresh env installs its toolchains before the agent starts, and that takes most of its
+first start. If you run tasks often, keep the envs instead: create them once and end each
+run with `--down` rather than `--rm`, and they start again in a few seconds. A kept env still
+holds whatever its last task left behind, so have every task start its branch from
+`origin/main`.
+
+| Measured on an M4 Pro with Apple's `container`, a Rust and Node project | one env | four at once |
+| ----------------------------------------------------------------------- | ------- | ------------ |
+| first start, with the toolchains installed                              | 23 s    | 51 s         |
+| start again                                                             | 5.7 s   | 9.5 s        |
+| memory while idle (the env's VM and its gate's)                         | 275 MB  | 1.1 GB       |
+
+Each env also keeps its own toolchains on disk (1.7 GB for this project) along with its
+build output, and the agent itself needs memory while it works. One install can have at most
+127 envs, and on podman they all share umpio's VM and its disk of up to 100 GB, which
+`umpio doctor` reports on. In practice that means a few dozen agents on one machine. For
+more than that, spread across several machines, a CI system or a cloud sandbox is the better
+tool.
+
 ## Smaller requests
 
 A [model server](model-servers.md) reads every request's system prompt and tools before it

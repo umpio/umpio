@@ -134,6 +134,7 @@ and leave from the Mac, following its VPN.
 - Outside HTTP(S), only tunnel rules and git over SSH leave an env: run databases inside it.
   Open egress covers HTTP(S) only.
 - No Docker-in-Docker.
+- An install has at most 127 envs, stopped ones included: each takes a subnet and an ID range.
 - umpio's podman VM has a disk of up to 100 GB that grows and doesn't shrink; a full one stops
   every env. On Apple's `container`, images and volumes are files on the Mac's disk.
   `umpio doctor` shows how full it is; `umpio prune` gives back superseded images.
