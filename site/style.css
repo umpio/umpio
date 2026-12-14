@@ -828,51 +828,51 @@ footer p {
   }
 }
 
-/* compare.html: four tools side by side, one row per question */
+/* compare.html: the tools side by side, one row per question */
 
-.compare.four {
+.compare.tools {
   font-size: 0.9rem;
 }
 
-.compare.four td:first-child {
-  width: 13%;
+.compare.tools td:first-child {
+  width: 15%;
 }
 
-.compare.four th:nth-child(2),
-.compare.four td:nth-child(2) {
+.compare.tools th:nth-child(2),
+.compare.tools td:nth-child(2) {
   background: var(--halo-accent-soft);
 }
 
-.compare.four th,
-.compare.four td {
+.compare.tools th,
+.compare.tools td {
   padding-left: 0.6rem;
   padding-right: 0.6rem;
 }
 
-/* Four columns of prose need the width: below it, one tool a line. */
-@media (max-width: 860px) {
-  .compare.four thead {
+/* Columns of prose need the width: below it, one tool a line. */
+@media (max-width: 760px) {
+  .compare.tools thead {
     display: none;
   }
 
-  .compare.four tr {
+  .compare.tools tr {
     display: grid;
     padding: 0.6rem 0;
     border-bottom: 1px solid var(--halo-border);
   }
 
-  .compare.four td {
+  .compare.tools td {
     width: auto;
     padding: 0.2rem 0.5rem;
     border: 0;
   }
 
-  .compare.four td:first-child {
+  .compare.tools td:first-child {
     width: auto;
     font-weight: 600;
   }
 
-  .compare.four td + td::before {
+  .compare.tools td + td::before {
     content: attr(data-l) ": ";
     font-weight: 600;
   }

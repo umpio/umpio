@@ -1,6 +1,6 @@
 <!doctype html>
-<!-- A page to share as a link: umpio beside the other agent sandboxes, each claim from their own
-     docs on the date it names. Check them again before changing a cell. -->
+<!-- A page to share as a link: umpio beside the standard dev environments, each claim from
+     their own docs on the date it names. Check them again before changing a cell. -->
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -8,7 +8,7 @@
     <title>umpio: how it compares</title>
     <meta
       name="description"
-      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox: what each isolates, what crosses, containers or VMs, and when another is the better choice."
+      content="umpio beside Dev Containers and GitHub Codespaces: what each isolates, what a bad dependency gets in each, containers or VMs, and when another is the better choice."
     />
     <link rel="canonical" href="https://umpio.dev/compare" />
     <link rel="icon" href="favicon.svg" type="image/svg+xml" />
@@ -22,7 +22,7 @@
     <meta property="og:title" content="umpio: how it compares" />
     <meta
       property="og:description"
-      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+      content="umpio beside Dev Containers and GitHub Codespaces, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
     />
     <meta property="og:image" content="https://umpio.dev/og.png" />
     <meta property="og:image:type" content="image/png" />
@@ -36,7 +36,7 @@
     <meta name="twitter:title" content="umpio: how it compares" />
     <meta
       name="twitter:description"
-      content="umpio beside isolagent, Docker Sandboxes and Claude Code's Bash sandbox, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
+      content="umpio beside Dev Containers and GitHub Codespaces, from each one's own docs: what each isolates, what crosses, and when another is the better choice."
     />
     <meta name="twitter:image" content="https://umpio.dev/og.png" />
 
@@ -75,43 +75,46 @@
       <main>
         <h1>How umpio compares</h1>
         <p class="lede">
-          Four ways to run a coding agent so it can't take everything you have: what each puts
-          between the agent and your machine, and what crosses. Each cell comes from the tool's
-          own documentation, checked on 14 December 2026.
+          umpio beside the two standard ways to give a project a dev environment of its own:
+          Dev Containers on your machine, and GitHub Codespaces in GitHub's cloud. What each puts
+          between the project's code and your machine, and what crosses. Each cell comes from the
+          tool's own documentation, checked on 14 December 2026.
         </p>
 
         <div class="halo-card wide">
-          <table class="compare four">
+          <table class="compare tools">
             <thead>
               <tr>
                 <th></th>
                 <th>umpio</th>
-                <th>isolagent</th>
-                <th>Docker Sandboxes</th>
-                <th>Claude Code's Bash sandbox</th>
+                <th>Dev Containers</th>
+                <th>GitHub Codespaces</th>
               </tr>
             </thead>
             <tbody>
               <tr>
-                <td>The agent runs in</td>
+                <td>The code runs in</td>
                 <td data-l="umpio">
                   a container per env on gVisor, in umpio's own VM (podman); a VM per env on
                   Apple's <code>container</code>; a plain container on Docker
                 </td>
-                <td data-l="isolagent">a microVM per sandbox</td>
-                <td data-l="Docker Sandboxes">a microVM per sandbox</td>
-                <td data-l="Claude Code">
-                  your machine; its shell commands under the system's sandbox
+                <td data-l="Dev Containers">
+                  a container in Docker on your machine; on a Mac or Windows, in Docker Desktop's
+                  VM
                 </td>
+                <td data-l="Codespaces">a container in a VM of its own, in GitHub's cloud</td>
               </tr>
               <tr>
-                <td>A security boundary</td>
-                <td data-l="umpio">yes; weakest on Docker's plain containers</td>
-                <td data-l="isolagent">yes</td>
-                <td data-l="Docker Sandboxes">yes, the microVM</td>
-                <td data-l="Claude Code">
-                  no, by its own docs: a malicious repository can get around it
+                <td>Past the container</td>
+                <td data-l="umpio">
+                  on podman, umpio's VM: the other envs and the vault, none of your folders
                 </td>
+                <td data-l="Dev Containers">
+                  Docker Desktop's VM, which shares <code>/Users</code>, <code>/Volumes</code> and
+                  <code>/tmp</code> by default. Enhanced Container Isolation guards it: off by
+                  default, with Docker Business
+                </td>
+                <td data-l="Codespaces">the codespace's VM, then GitHub's cloud; nothing of yours</td>
               </tr>
               <tr>
                 <td>Your project</td>
@@ -119,13 +122,11 @@
                   copied in; what the env writes comes back through <code>umpio pull</code>,
                   judged file by file. Or mounted, both ways, when you choose
                 </td>
-                <td data-l="isolagent">shared live: the agent's writes are in your folder at once</td>
-                <td data-l="Docker Sandboxes">
-                  mounted live at the same path, or a private clone of a read-only mount
+                <td data-l="Dev Containers">
+                  your folder bind-mounted, both ways; or a repository cloned into a volume
                 </td>
-                <td data-l="Claude Code">
-                  commands write in the project and a temporary folder, and read most of your
-                  files
+                <td data-l="Codespaces">
+                  the repository cloned in the VM; your work leaves by <code>git push</code>
                 </td>
               </tr>
               <tr>
@@ -134,91 +135,119 @@
                   only its gate: rules per host, read-only unless you allow writes, by method and
                   path
                 </td>
-                <td data-l="isolagent">no network card; an allow list of hosts</td>
-                <td data-l="Docker Sandboxes">
-                  a host proxy, deny by default; the defaults include wildcards such as
-                  <code>*.googleapis.com</code>
-                </td>
-                <td data-l="Claude Code">
-                  asks before a command reaches a host you haven't allowed, unless permissions are
-                  bypassed
-                </td>
+                <td data-l="Dev Containers">open, as for any Docker container</td>
+                <td data-l="Codespaces">open outward; inward only the ports you forward</td>
               </tr>
               <tr>
                 <td>Your tokens</td>
                 <td data-l="umpio">
                   in a vault outside the env; the gate adds them, code inside sees placeholders
                 </td>
-                <td data-l="isolagent">on the host; stand-ins inside, the real one added for its host</td>
-                <td data-l="Docker Sandboxes">
-                  added by the host proxy; the values never enter the VM
+                <td data-l="Dev Containers">
+                  your SSH agent forwarded and your git credential helper reused, automatically;
+                  your <code>.gitconfig</code> copied in
                 </td>
-                <td data-l="Claude Code">
-                  the common key folders hidden; npm, GitHub CLI, git and variables readable
+                <td data-l="Codespaces">
+                  a GitHub token for the repository, new at each start, and your Codespaces
+                  secrets as variables: code inside reads both
                 </td>
               </tr>
               <tr>
                 <td>New access</td>
                 <td data-l="umpio">
-                  the agent asks over MCP for a host, an install or a variable; you answer in the
-                  terminal or the UI
+                  the env asks for a host, an install or a variable; you answer in the terminal or
+                  the UI
                 </td>
-                <td data-l="isolagent">you read the egress log and allow</td>
-                <td data-l="Docker Sandboxes">you set the policy (<code>sbx policy</code>)</td>
-                <td data-l="Claude Code">a permission prompt for each new host</td>
+                <td data-l="Dev Containers">nothing asks: the network is open</td>
+                <td data-l="Codespaces">
+                  other repositories, which you approve as the codespace is made
+                </td>
               </tr>
               <tr>
                 <td>Root inside</td>
                 <td data-l="umpio">sudo, unless <code>sudo = false</code></td>
-                <td data-l="isolagent">no root, no sudo</td>
-                <td data-l="Docker Sandboxes">sudo</td>
-                <td data-l="Claude Code">runs as you</td>
+                <td data-l="Dev Containers">
+                  the image's choice; Microsoft's base images have a user with sudo
+                </td>
+                <td data-l="Codespaces">the default image has a user with sudo</td>
               </tr>
               <tr>
                 <td>Docker inside</td>
                 <td data-l="umpio">no</td>
-                <td data-l="isolagent">rootless Docker in the image</td>
-                <td data-l="Docker Sandboxes">a daemon of its own per sandbox</td>
-                <td data-l="Claude Code">not in its docs</td>
-              </tr>
-              <tr>
-                <td>Toolchains</td>
-                <td data-l="umpio">
-                  from the project's version files, installed with their hosts open only meanwhile
+                <td data-l="Dev Containers">
+                  a feature: a daemon in the container, or your Docker's socket mounted into it
                 </td>
-                <td data-l="isolagent">a Dockerfile per agent setup</td>
-                <td data-l="Docker Sandboxes">kits, or the agent installs with sudo</td>
-                <td data-l="Claude Code">your machine's</td>
+                <td data-l="Codespaces">in the default image</td>
               </tr>
               <tr>
-                <td>Hosts</td>
+                <td>Set up from</td>
+                <td data-l="umpio">
+                  the project's version files: toolchains installed with their hosts open only
+                  meanwhile
+                </td>
+                <td data-l="Dev Containers">
+                  <code>devcontainer.json</code>: an image or a Dockerfile, plus features
+                </td>
+                <td data-l="Codespaces">
+                  the same <code>devcontainer.json</code>; without one, an image with most
+                  languages
+                </td>
+              </tr>
+              <tr>
+                <td>Runs on</td>
                 <td data-l="umpio">macOS, Linux, Windows; podman, Docker or Apple's <code>container</code></td>
-                <td data-l="isolagent">Apple silicon, x86_64 Linux with KVM, Windows 11 under WSL2</td>
-                <td data-l="Docker Sandboxes">Apple silicon, Windows 11, Ubuntu 24.04 or later with KVM</td>
-                <td data-l="Claude Code">macOS, Linux, WSL2</td>
+                <td data-l="Dev Containers">
+                  macOS and Windows with Docker Desktop, Linux with Docker; other runtimes may work,
+                  unsupported
+                </td>
+                <td data-l="Codespaces">GitHub's cloud, from a browser or an editor</td>
               </tr>
               <tr>
-                <td>Account, licence</td>
-                <td data-l="umpio">none; MIT</td>
-                <td data-l="isolagent">none; Apache 2.0</td>
-                <td data-l="Docker Sandboxes">a Docker sign-in; free to use locally</td>
-                <td data-l="Claude Code">part of Claude Code</td>
+                <td>Cost, licence</td>
+                <td data-l="umpio">free; MIT</td>
+                <td data-l="Dev Containers">
+                  free; Docker Desktop is paid from 250 people or $10 million a year. The VS Code
+                  extension isn't open source
+                </td>
+                <td data-l="Codespaces">
+                  a GitHub account; 120 hours and 15 GB a month free for a personal one, then by
+                  the hour
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
 
+        <h2 id="dependency">What a bad dependency gets</h2>
+        <p>A package's install script runs in each, as you. What it can reach:</p>
+        <ul class="know">
+          <li>
+            <strong>Dev Containers:</strong> your folder, written straight back; your SSH agent,
+            so every repository your key opens; your git credentials; and the internet to send
+            them to.
+          </li>
+          <li>
+            <strong>Codespaces:</strong> the repository's token, which writes where you can, your
+            Codespaces secrets, and the internet. Nothing of your machine.
+          </li>
+          <li>
+            <strong>umpio:</strong> a copy of the project, placeholders for your tokens, and the
+            hosts the env's rules allow, by method and path. Every other host it tries shows in
+            the UI and <code>umpio egress</code>, and your folder changes only when you pull.
+          </li>
+        </ul>
+
         <h2 id="boundary">Containers or VMs</h2>
         <p>
-          What stands between the agent's code and your machine is the kernel that code talks to,
-          and what it takes to get past it.
+          What stands between the code and your machine is the kernel that code talks to, and what
+          it takes to get past it.
         </p>
         <div class="three">
           <section class="halo-card">
             <h3>A plain container</h3>
             <p>
               The code talks to the kernel everything else in its VM, or your Linux machine, runs
-              on. One kernel exploit gets it out. umpio on Docker, or with
+              on. One kernel exploit gets it out. Dev Containers, and umpio on Docker or with
               <code>isolation = "container"</code> for fast native builds.
             </p>
           </section>
@@ -235,67 +264,86 @@
             <h3>A VM</h3>
             <p>
               The code has a kernel of its own; getting out takes a bug in the hypervisor or a
-              device it offers, such as the shared folder. Everything Linux runs, runs, Docker
-              included. isolagent, Docker Sandboxes, and umpio on Apple's
-              <code>container</code>. Each VM holds memory of its own.
+              device it offers, such as a shared folder. Everything Linux runs, runs, Docker
+              included. Codespaces, and umpio on Apple's <code>container</code>. Each VM holds
+              memory of its own.
             </p>
           </section>
         </div>
         <p>
-          The two are how clouds run strangers' code: Google built gVisor for it, AWS built
-          Firecracker, a VM monitor. Neither is plainly the stronger. What differs more is what
-          lies past the boundary. Past a VM per sandbox is your machine itself, through the program
-          running the VM. Past gVisor, umpio's podman envs have umpio's VM, which holds the other
-          envs and the vault but none of your folders, and then that VM's boundary. On Apple's
-          <code>container</code> each env is a VM with no network card, and its gate and the vault
-          are VMs of their own.
+          Google built gVisor to run strangers' code, and AWS built Firecracker, a VM monitor, for
+          the same: neither is plainly the stronger. What differs more is what lies past the
+          boundary. Past a codespace's VM is GitHub's cloud, with nothing of your machine. Past a
+          dev container on a Mac is Docker Desktop's VM, which shares your home folder. Past gVisor,
+          umpio's podman envs have umpio's VM, which holds the other envs and the vault but none
+          of your folders. On Apple's <code>container</code> each env is a VM with no network
+          card, and its gate and the vault are VMs of their own.
         </p>
 
         <h2 id="choose">When another is the better choice</h2>
         <ul class="know">
           <li>
-            <strong>Claude Code's Bash sandbox</strong> catches an agent's mistakes with no setup:
-            a write outside the project, a host you didn't expect. Its docs say it isn't meant to
-            hold off a malicious repository.
+            <strong>Dev Containers</strong>, for code you trust: the team's
+            <code>devcontainer.json</code> as it is, Docker inside, your editor's own support, and
+            nothing new to install.
           </li>
           <li>
-            <strong>Docker Sandboxes</strong>, for Docker inside each sandbox, sandboxes in Docker's
-            cloud, or network policies an organization sets for everyone.
-          </li>
-          <li>
-            <strong>isolagent</strong>, for a VM per agent with no root in it and Docker inside, on
-            Apple silicon or Linux with KVM, where the agent writing straight into your folder is
-            what you want.
+            <strong>Codespaces</strong>, for nothing of your machine in reach and no runtime on
+            it: a VM per codespace, ready in a browser, for a repository you trust with its token
+            and your secrets.
           </li>
           <li>
             <strong>umpio</strong>, for code you haven't read (new dependencies, agents with their
-            prompts off): your folder stays yours until you pull, rules go finer than hosts, the
-            agent asks instead of failing, credentials go past tokens (GitHub Apps, Azure, Azure
-            DevOps, package feeds, an SSH key that never leaves the vault), on the container
-            runtime you already have.
+            prompts off), on your own machine with no account: your folder stays yours until you
+            pull, tokens stay outside, rules go finer than hosts, and the env asks instead of
+            failing.
           </li>
         </ul>
 
         <h2 id="sources">Sources</h2>
         <ul class="links read">
           <li>
-            <a href="https://isolagent.dev/">isolagent</a>
+            <a href="https://code.visualstudio.com/docs/devcontainers/containers">Dev Containers</a>
             <span>
-              its site and
-              <a href="https://isolagent.dev/manual.html">manual</a>
+              <a href="https://code.visualstudio.com/remote/advancedcontainers/sharing-git-credentials"
+                >git credentials</a
+              >,
+              <a href="https://code.visualstudio.com/docs/remote/faq">licence</a>,
+              <a href="https://github.com/devcontainers/images/tree/main/src/base-debian"
+                >base image</a
+              >
             </span>
           </li>
           <li>
-            <a href="https://docs.docker.com/ai/sandboxes/security/">Docker Sandboxes</a>
+            <a href="https://docs.docker.com/desktop/settings-and-maintenance/settings/"
+              >Docker Desktop</a
+            >
+            <span>
+              file sharing,
+              <a
+                href="https://docs.docker.com/enterprise/security/hardened-desktop/enhanced-container-isolation/"
+                >Enhanced Container Isolation</a
+              >,
+              <a href="https://docs.docker.com/subscription/desktop-license/">licence</a>
+            </span>
+          </li>
+          <li>
+            <a href="https://docs.github.com/en/codespaces/reference/security-in-github-codespaces"
+              >GitHub Codespaces</a
+            >
             <span>
               security,
-              <a href="https://docs.docker.com/ai/sandboxes/architecture/">architecture</a>,
-              <a href="https://docs.docker.com/ai/sandboxes/install/">install</a>
+              <a
+                href="https://docs.github.com/en/codespaces/managing-your-codespaces/managing-repository-access-for-your-codespaces"
+                >repository access</a
+              >,
+              <a href="https://docs.github.com/en/billing/concepts/product-billing/github-codespaces"
+                >billing</a
+              >,
+              <a href="https://github.com/devcontainers/images/tree/main/src/universal"
+                >default image</a
+              >
             </span>
-          </li>
-          <li>
-            <a href="https://code.claude.com/docs/en/sandboxing">Claude Code</a>
-            <span>Bash sandboxing overview</span>
           </li>
           <li>
             <a href="https://github.com/umpio/umpio/blob/main/docs/how-it-works.md">umpio</a>

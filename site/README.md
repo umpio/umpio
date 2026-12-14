@@ -3,7 +3,7 @@
 The landing page at <https://umpio.dev/>, published by
 `.github/workflows/pages.yaml`, and pages linked from nowhere on the site but shared as a link:
 a larger feature, why and how (`mounts.html`, <https://umpio.dev/mounts>), and umpio beside
-the other agent sandboxes (`compare.html`, <https://umpio.dev/compare>), each cell from the
+Dev Containers and GitHub Codespaces (`compare.html`, <https://umpio.dev/compare>), each cell from the
 tool's own docs on the date the page names. No build step beyond `build.sh`, which copies the page and
 what it shows from the rest of the repo (the hello cast, the screenshots, the UI's favicon)
 into one folder, the stylesheet named for its content (`style.<hash>.css`) so no browser
