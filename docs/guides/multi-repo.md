@@ -27,9 +27,11 @@ $ umpio init --virtual --name platform --repo ~/dev/api --repo acme/web
 ![A virtual workspace of two repos, opened in a terminal workspace where Claude Code adds a route](../casts/virtual-workspace.gif)
 
 `/workspace` itself is never pulled, so keep work inside a repo's folder. The env's own file is
-its only config, because a virtual workspace has no `umpio.toml`. When an env's folder is itself
-a git repository, the first `umpio repo add` won't nest a repo inside it and gives the
-`--virtual` command instead.
+its only config, because a virtual workspace has no `umpio.toml`. When the folder you give
+`umpio init --repo` is itself a git repository, init asks whether the repos go side by side, in
+a virtual workspace that holds the folder as one of them, or inside it. On an env that exists,
+the first `umpio repo add` won't nest a repo inside such a folder and gives the `--virtual`
+command instead.
 
 ## From a launchpad
 

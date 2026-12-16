@@ -187,6 +187,84 @@ fn remote_workspace(
     ))
 }
 
+/// What [`propose`] refuses: repos asked for in a folder that is a git repository itself, where
+/// they would nest (`--inside` takes that anyway). [`init`] asks on a terminal instead.
+#[derive(Debug)]
+pub struct NestedRepos {
+    /// The folder, as the env file would name it.
+    folder: String,
+    name: String,
+    repos: Vec<String>,
+}
+
+impl std::fmt::Display for NestedRepos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let repos: String = self
+            .repos
+            .iter()
+            .map(|r| format!(" --repo {}", crate::text::sh_quote(r)))
+            .collect();
+        write!(
+            f,
+            "{} is a git repository, so its repos would sit inside it. For repos side by side: \
+             `umpio init --virtual --name {} --repo {}{repos}`. `--inside` nests them anyway",
+            display(&self.folder),
+            self.name,
+            crate::text::sh_quote(&self.folder),
+        )
+    }
+}
+
+impl std::error::Error for NestedRepos {}
+
+impl NestedRepos {
+    /// `o` changed as `choice` says: the options of the command its message names.
+    fn answer(&self, choice: Nesting, o: &mut InitOpts) {
+        match choice {
+            Nesting::Beside => {
+                o.virtual_ws = true;
+                o.dir = None;
+                o.name = Some(self.name.clone());
+                o.repos.insert(0, self.folder.clone());
+            }
+            Nesting::Inside => o.inside = true,
+        }
+    }
+}
+
+/// Where repos go in a folder that is a git repository.
+#[derive(Clone, Copy)]
+enum Nesting {
+    /// A virtual workspace, the folder one of its repos (`--virtual`).
+    Beside,
+    /// In the folder (`--inside`).
+    Inside,
+}
+
+/// Where `n`'s repos go, asked on the terminal; `None` for Esc.
+fn ask_nesting(n: &NestedRepos) -> Result<Option<Nesting>> {
+    crate::wizard::ask_menu(crate::wizard::Question {
+        text: format!(
+            "{} is a git repository. Where do its repos go?",
+            display(&n.folder)
+        ),
+        rows: vec![
+            (
+                Nesting::Beside,
+                "Side by side (recommended)".into(),
+                "a workspace of their own, this folder one of them".into(),
+            ),
+            (
+                Nesting::Inside,
+                "Inside it".into(),
+                "left out of its git status".into(),
+            ),
+        ],
+        at: 0,
+        help: crate::prompt::menu_help("later"),
+    })
+}
+
 /// Presets every new env starts with; the folder's files add more.
 pub const DEFAULT_PRESETS: &[&str] = &["debian", "github", "github-releases", "toolchains"];
 
@@ -262,19 +340,12 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         && !remote
         && repos::nested_in_repo(&workspace, false, &name, "").is_some()
     {
-        let folder = workspace.dir.as_deref().unwrap_or_default();
-        let repos: Vec<String> = o
-            .repos
-            .iter()
-            .map(|r| format!(" --repo {}", crate::text::sh_quote(r)))
-            .collect();
-        bail!(
-            "{} is a git repository, so its repos would sit inside it. For repos side by side: \
-             `umpio init --virtual --name {name} --repo {}{}`. `--inside` nests them anyway",
-            display(folder),
-            crate::text::sh_quote(folder),
-            repos.concat()
-        );
+        return Err(NestedRepos {
+            folder: workspace.dir.clone().unwrap_or_default(),
+            name,
+            repos: o.repos.clone(),
+        }
+        .into());
     }
     for spec in &o.repos {
         let src = repos::parse_source(spec)?;
@@ -836,7 +907,7 @@ fn nod(name: &str, terminal: bool) -> Option<&'static str> {
     (terminal && name == "pickle").then_some("i'm pickle env.")
 }
 
-pub fn init(o: InitOpts) -> Result<ExitCode> {
+pub fn init(mut o: InitOpts) -> Result<ExitCode> {
     let ctx = Ctx::load()?;
     if o.yes {
         // Nothing asks, `up` included: agents log in inside, repos get a hint.
@@ -865,7 +936,25 @@ pub fn init(o: InitOpts) -> Result<ExitCode> {
             }
         }
     }
-    let mut p = propose(&ctx.paths, &o)?;
+    let mut p = match propose(&ctx.paths, &o) {
+        Ok(p) => p,
+        // Repos that would nest in a git repository: asked on a terminal. A mounted folder
+        // can't be one of a virtual workspace's repos, so there it stays a refusal (a menu of
+        // one option is no question), as it does on Esc.
+        Err(e) => {
+            let Some(n) = e
+                .downcast_ref::<NestedRepos>()
+                .filter(|_| !o.mount && crate::prompt::interactive())
+            else {
+                return Err(e);
+            };
+            let Some(choice) = ask_nesting(n)? else {
+                return Err(e);
+            };
+            n.answer(choice, &mut o);
+            propose(&ctx.paths, &o)?
+        }
+    };
     let interactive = !o.yes && std::io::stdin().is_terminal();
     if interactive && p.new_folder {
         println!(
@@ -1196,6 +1285,51 @@ mod tests {
         assert!(!p.new_folder && p.project.is_none());
         // Its repos' files are detected as a folder's are.
         assert!(p.cfg.presets.contains(&"npm".to_string()));
+    }
+
+    #[test]
+    fn repos_in_a_git_repository_go_beside_it_or_inside_as_answered() {
+        let paths = Paths {
+            config: tempfile::tempdir().unwrap().keep(),
+            data: tempfile::tempdir().unwrap().keep(),
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(app.join(".git")).unwrap();
+        let lib = tmp.path().join("lib");
+        std::fs::create_dir(&lib).unwrap();
+        let asked = InitOpts {
+            dir: Some(app.display().to_string()),
+            repos: vec![lib.display().to_string()],
+            ..Default::default()
+        };
+        let e = propose(&paths, &asked).err().unwrap();
+        let n = e.downcast_ref::<NestedRepos>().unwrap();
+
+        let mut o = InitOpts {
+            dir: asked.dir.clone(),
+            repos: asked.repos.clone(),
+            ..Default::default()
+        };
+        n.answer(Nesting::Beside, &mut o);
+        let p = propose(&paths, &o).unwrap();
+        assert_eq!(p.name, "app");
+        assert_eq!(p.cfg.workspace.dir, None);
+        assert_eq!(
+            p.cfg.workspace.repos.len(),
+            2,
+            "the folder and lib, side by side"
+        );
+
+        let mut o = InitOpts {
+            dir: asked.dir,
+            repos: asked.repos,
+            ..Default::default()
+        };
+        n.answer(Nesting::Inside, &mut o);
+        let p = propose(&paths, &o).unwrap();
+        assert!(p.cfg.workspace.dir.is_some());
+        assert_eq!(p.cfg.workspace.repos.len(), 1);
     }
 
     #[test]
