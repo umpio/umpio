@@ -7,6 +7,11 @@ release may break.
 
 ## [Unreleased]
 
+### Changed
+
+- `umpio init --repo` in a folder that is a git repository asks whether the repos go side by
+  side or inside it, instead of stopping with a command for each.
+
 ### Fixed
 
 - A write the env's read-only credential refused (a cloud API's, Azure's, a custom one's)
