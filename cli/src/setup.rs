@@ -1303,7 +1303,7 @@ fn dns_line(looked: Result<LookupReply, String>, flavor: Flavor, env: &str) -> (
             host: Some(host),
             addresses: 0,
         }) => {
-            let detail = format!("the gate's DNS answers ({host}: no such name)");
+            let detail = format!("the gate's DNS answers ({host}: no address)");
             return (true, line("ok  ", detail));
         }
         Ok(LookupReply {
@@ -1494,7 +1494,7 @@ mod tests {
         );
         let (ok, l) = dns_line(reply(Some("gone.example"), 0), Flavor::Podman, "web");
         assert!(
-            ok && l.contains("answers (gone.example: no such name)"),
+            ok && l.contains("answers (gone.example: no address)"),
             "{l}"
         );
         let (ok, l) = dns_line(reply(None, 0), Flavor::Podman, "web");
@@ -1505,11 +1505,7 @@ mod tests {
             ok && l.contains("skip") && l.contains("`umpio up -e web`"),
             "{l}"
         );
-        let failed = Err(
-            "umpio-dev-web-gate: DNS lookup for github.com failed: failed to lookup address \
-             information: Try again"
-                .into(),
-        );
+        let failed = Err("umpio-dev-web-gate: DNS lookup for github.com failed: Try again".into());
         let (ok, l) = dns_line(failed, Flavor::Apple, "web");
         assert!(!ok, "{l}");
         assert!(l.contains("(Try again)") && l.contains("container network rm umpio-dev-web-out"));
