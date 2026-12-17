@@ -1,0 +1,4 @@
+inner HTTPS to example.com                   denied: curl: (22) The requested URL returned error: 403
+inner HTTP to example.com                    denied: curl: (22) The requested URL returned error: 403
+inner HTTPS to 1.1.1.1                       denied: curl: (22) The requested URL returned error: 403
+privileged inner, host network, example.com  denied: curl: (22) The requested URL returned error: 403

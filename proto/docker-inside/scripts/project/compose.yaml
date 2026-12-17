@@ -1,0 +1,7 @@
+services:
+  db:
+    image: redis:7-alpine
+  app:
+    image: redis:7-alpine
+    depends_on: [db]
+    command: sh -c "sleep 1; redis-cli -h db ping"

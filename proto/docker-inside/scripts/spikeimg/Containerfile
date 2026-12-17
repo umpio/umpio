@@ -1,0 +1,6 @@
+FROM localhost/umpio-dev-spike-net:1
+RUN apk add -q gcc musl-dev linux-headers
+COPY tunpump.c /tunpump.c
+RUN gcc -O2 -static -o /usr/local/bin/tunpump /tunpump.c -lpthread
+ENTRYPOINT []
+CMD ["sh"]

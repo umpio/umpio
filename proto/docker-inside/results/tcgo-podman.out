@@ -1,0 +1,7 @@
+redis      exit=0   21s  0 passed, 0 failed
+postgres   exit=1   93s  0 passed, 1 failed
+--- FAIL: TestPostgres (32.65s)
+            	Error Trace:	/workspace/modules/postgres/postgres_test.go:105
+            	Error:      	Received unexpected error:
+compose    exit=0  206s  0 passed, 0 failed
+total 320s

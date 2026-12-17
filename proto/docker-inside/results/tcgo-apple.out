@@ -1,0 +1,12 @@
+dockerd 26.1.5+dfsg1 on apple
+redis      exit=0   25s  0 passed, 0 failed
+postgres   exit=1   59s  0 passed, 1 failed
+--- FAIL: TestPostgres (28.31s)
+            	Error Trace:	/workspace/modules/postgres/postgres_test.go:105
+            	Error:      	Received unexpected error:
+compose    exit=1  237s  0 passed, 1 failed
+--- FAIL: TestDockerComposeAPIWithMultipleComposeFiles (10.77s)
+        	Error Trace:	/workspace/modules/compose/compose_api_test.go:584
+        	Error:      	Received unexpected error:
+        	            	compose up: Error response from daemon: driver failed programming external connectivity on endpoint 54657374446f636b6572436f6d706f73654150
+total 321s

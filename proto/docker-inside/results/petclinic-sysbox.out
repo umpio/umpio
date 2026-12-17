@@ -1,0 +1,5 @@
+exit=0
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 11.98 s -- in org.springframework.samples.petclinic.PostgresIntegrationTests
+[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 17.94 s -- in org.springframework.samples.petclinic.MySqlIntegrationTests
+[INFO] Tests run: 84, Failures: 0, Errors: 0, Skipped: 0
+mvn 54s

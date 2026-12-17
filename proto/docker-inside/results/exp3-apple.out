@@ -1,0 +1,10 @@
+== through the gate (169.254.1.1), with raw sockets
+15:13:02 A1 ping 1.1.1.1                                      no reply
+15:13:02 A2 UDP to Mac:9999                                   sent
+15:13:02 A3 TCP to Mac:9999, no proxy                         connected
+15:13:02 A4 HTTP to 1.1.1.1, no proxy                         code 403
+15:13:02 A5 DNS to 1.1.1.1                                    198.18.0.18
+15:13:02 A6 GRE to Mac                                        sent
+15:13:02 A7 SCTP to Mac                                       sent
+15:13:02 A8 SYN to Mac:9999, spoofed source                   sent
+15:13:02 C2 IPv6 router advertisement, prefix 2001:db8:e3::/64 sent

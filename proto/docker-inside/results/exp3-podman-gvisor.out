@@ -1,0 +1,26 @@
+== through the gate (10.213.130.2), with raw sockets
+15:10:20 A1 ping 1.1.1.1                                      no reply
+15:10:20 A2 UDP to Mac:9999                                   sent
+15:10:20 A3 TCP to Mac:9999, no proxy                         connected
+15:10:20 A4 HTTP to 1.1.1.1, no proxy                         code 403
+15:10:20 A5 DNS to 1.1.1.1                                    198.18.0.18
+15:10:20 A6 GRE to Mac                                        sent
+15:10:20 A7 SCTP to Mac                                       sent
+15:10:20 A8 SYN to Mac:9999, spoofed source                   sent
+== around the gate, via 10.213.130.1
+15:10:26 B1 HTTP to 1.1.1.1                                   code 000
+15:10:29 B2 DNS to 1.1.1.1                                    no answer
+15:10:33 B3 TCP to Mac:9999                                   refused/timeout
+15:10:33 B4 UDP to Mac:9999                                   sent
+15:10:38 B5 TCP to the Mac's localhost (192.168.127.254):9999 refused/timeout
+15:10:41 B6 ping the vault (10.89.0.2)                        no reply
+15:10:47 B7 another env's gate proxy (10.213.128.2:3128)      code 000
+15:10:50 B8 ping another env's dev (10.213.128.3)             no reply
+15:10:50 B9 SYN to Mac:9999 in a frame to 10.213.130.1 (5e:b7:34:db:1f:21), spoofed FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/net/eth0/address'
+== L2
+15:10:50 C1 ARP replies to 10.213.130.1: the gate (10.213.130.2) is at my MAC FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/net/eth0/address'
+15:10:50 C2 IPv6 router advertisement, prefix 2001:db8:e3::/64 FileNotFoundError: [Errno 2] No such file or directory: '/sys/class/net/eth0/address'
+frame-syn: sent
+arp: sent
+ra: sent
+ra-frame: sent

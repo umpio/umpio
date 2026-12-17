@@ -1,0 +1,17 @@
+dockerd 26.1.5+dfsg1 on kernel
+redis      exit=0   27s  0 passed, 0 failed
+postgres   exit=1   56s  0 passed, 1 failed
+--- FAIL: TestPostgres (24.67s)
+            	Error Trace:	/workspace/modules/postgres/postgres_test.go:119
+            	Error:      	Not equal: 
+            	Error Trace:	/workspace/modules/postgres/postgres_test.go:119
+            	Error:      	Not equal: 
+            	Error Trace:	/workspace/modules/postgres/postgres_test.go:105
+compose    exit=1  110s  0 passed, 36 failed
+--- FAIL: TestDockerComposeAPIWithRunServices (11.32s)
+        	Error Trace:	/workspace/modules/compose/compose_api_test.go:99
+        	Error:      	Received unexpected error:
+--- FAIL: TestDockerComposeAPIWithProfiles (11.83s)
+            	Error Trace:	/workspace/modules/compose/compose_api_test.go:157
+            	Error:      	Received unexpected error:
+total 193s

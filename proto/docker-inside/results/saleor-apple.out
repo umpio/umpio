@@ -1,0 +1,12 @@
+ Container devcontainer-mailpit-1  Started
+ Container devcontainer-db-1  Started
+sidecars up after 19s
+uv sync done after 22s
+migrate ok
+pytest exit=1
+FAILED saleor/core/tests/test_http_client.py::test_http_client_disallows_private_ip_ranges[http]
+FAILED saleor/core/tests/test_http_client.py::test_http_client_disallows_private_ip_ranges[https]
+2 failed, 379 passed, 18 warnings in 86.65s (0:01:26)
+curl: (22) The requested URL returned error: 403
+dashboard http 403
+total 178s

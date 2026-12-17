@@ -1,0 +1,4 @@
+compose (redis pair)                     ok
+published port                           ok
+inner container, HTTPS                   ok
+build step, HTTPS                        ok

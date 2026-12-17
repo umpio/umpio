@@ -1,0 +1,5 @@
+#!/bin/sh
+# The prototype's umpio: a debug build (`just link-dev`) in the umpio-dev instance, with Docker
+# inside on and a config home per runtime beside this script (RT=podman, apple or sysbox).
+P=$(cd "$(dirname "$0")" && pwd)
+exec env UMPIO_HOME="$P/home-${RT:-podman}" UMPIO_PROTO_DOCKER=1 "${UMPIO_BIN:-umpio-dev}" "$@"
