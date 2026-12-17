@@ -16,6 +16,7 @@ use tokio_rustls::TlsConnector;
 
 use crate::body::Body;
 use crate::hostdial::HostDialError;
+use crate::resolve;
 use crate::state::State;
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
@@ -97,11 +98,9 @@ pub async fn dial_tcp_to(
             gateway = true;
             vec![SocketAddr::new(this_machine(at)?, port)]
         } else {
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio::net::lookup_host((host, port)))
+            resolve::lookup(host, port, CONNECT_TIMEOUT)
                 .await
-                .map_err(|_| DialError::Failed(format!("DNS lookup for {host} timed out")))?
-                .map_err(|e| DialError::Failed(format!("DNS lookup for {host} failed: {e}")))?
-                .collect()
+                .map_err(|e| DialError::Failed(e.message(host)))?
         };
         let reach = Reach {
             private: allow_private,

@@ -48,7 +48,7 @@ pub enum GateCtl {
 pub struct LookupReply {
     /// The host looked up; none when no rule names one that can be.
     pub host: Option<String>,
-    /// Its addresses; 0 when the resolver answered that there is no such name.
+    /// Its addresses; 0 when the resolver answered that it has none.
     pub addresses: usize,
 }
 

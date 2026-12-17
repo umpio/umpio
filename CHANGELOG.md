@@ -21,6 +21,8 @@ release may break.
   reusing the one it keeps open.
 - Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
   `container already exists`: they now wait for the first to start it.
+- Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
+  502 `DNS lookup … failed: Try again`: the gate now uses the IPv4 answer.
 
 ## [0.9.2] - 2026-12-10
 

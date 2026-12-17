@@ -9,6 +9,7 @@ use shared::policy::Policy;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
+use crate::resolve::LookupError;
 use crate::state::State;
 
 pub async fn serve(state: Arc<State>, listener: UnixListener) {
@@ -63,24 +64,16 @@ async fn lookup(state: &State) -> CtlResponse {
             addresses: 0,
         });
     };
-    let found = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tokio::net::lookup_host((host.clone(), 443)),
-    )
-    .await;
-    match found {
-        Err(_) => CtlResponse::err(format!("DNS lookup for {host} timed out")),
-        // musl's words for NXDOMAIN: the resolver answered.
-        Ok(Err(e)) if e.to_string().contains("Name does not resolve") => {
-            CtlResponse::ok(LookupReply {
-                host: Some(host),
-                addresses: 0,
-            })
-        }
-        Ok(Err(e)) => CtlResponse::err(format!("DNS lookup for {host} failed: {e}")),
-        Ok(Ok(addrs)) => CtlResponse::ok(LookupReply {
+    match crate::resolve::lookup(&host, 443, std::time::Duration::from_secs(5)).await {
+        // The resolver answered: no such name, or no address.
+        Err(LookupError::NoName(_) | LookupError::NoAddress(_)) => CtlResponse::ok(LookupReply {
             host: Some(host),
-            addresses: addrs.count(),
+            addresses: 0,
+        }),
+        Err(e) => CtlResponse::err(e.message(&host)),
+        Ok(addrs) => CtlResponse::ok(LookupReply {
+            host: Some(host),
+            addresses: addrs.len(),
         }),
     }
 }
