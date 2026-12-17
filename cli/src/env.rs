@@ -1895,6 +1895,12 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         if takes_mounts {
             spec.cap_add.push("SYS_ADMIN".into());
         }
+        if proto_docker() {
+            // dockerd sets IP forwarding, which Apple's read-only /proc/sys refuses.
+            spec.cap_drop_all = false;
+            spec.cap_add = vec!["ALL".into()];
+            spec.kernel_args.push("sysctl.net.ipv4.ip_forward=1".into());
+        }
         return Ok(spec);
     }
     // Mounts the helper makes later in the shares volume pass in (`mounts.rs`), and its mount
@@ -1936,10 +1942,29 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
                  \"container\"`"
                     .into()
             });
-        Some(ctx.global.gvisor.clone().context(missing)?)
+        let wrapper = ctx.global.gvisor.clone().context(missing)?;
+        // Prototype: the wrapper with raw and packet sockets, which dockerd needs.
+        Some(if proto_docker() {
+            std::env::var("UMPIO_PROTO_RUNSC")
+                .unwrap_or_else(|_| wrapper.replace("umpio-runsc", "umpio-runsc-docker"))
+        } else {
+            wrapper
+        })
     } else {
         cfg.resources.oci_runtime.clone()
     };
+    if proto_docker() && !gvisor && rt.flavor == Flavor::Docker && !rt.sysbox() {
+        bail!("prototype: Docker inside an env needs Sysbox under Docker");
+    }
+    // Prototype: on a plain container, Docker's store goes on a volume (overlayfs can't sit on
+    // the container's own overlay root); on gVisor too with `UMPIO_PROTO_GVISOR_STORE=volume`.
+    let gvisor_on_volume = std::env::var("UMPIO_PROTO_GVISOR_STORE").is_ok_and(|v| v == "volume");
+    let docker_store =
+        (proto_docker() && rt.flavor == Flavor::Podman && (!gvisor || gvisor_on_volume))
+            .then(|| names::volume(env, "docker"));
+    if let Some(vol) = &docker_store {
+        rt.create_volume(vol, &labels(env, "docker"))?;
+    }
     if gvisor && (cfg.resources.memory.is_some() || cfg.resources.cpus.is_some()) {
         crate::progress::warn("memory and CPU limits don't apply to gVisor envs (rootless podman)");
     }
@@ -1976,8 +2001,35 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         if !cfg.sudo(&ctx.global) {
             no_root(&mut spec);
         }
+        if proto_docker() {
+            spec.cap_drop_all = false;
+            spec.cap_add = vec!["ALL".into()];
+            if gvisor && docker_store.is_none() {
+                // Docker's image store, which overlayfs can't keep on gVisor's gofer mounts.
+                spec.tmpfs.push("/var/lib/docker:rw,exec,size=16g".into());
+            }
+            if let Some(vol) = &docker_store {
+                spec.mounts
+                    .push((vol.clone(), "/var/lib/docker".into(), false));
+            }
+            if docker_store.is_some() && !gvisor {
+                // runc makes a cgroup and mounts a proc per inner container, and dockerd sets
+                // sysctls in their network namespaces: the env's cgroup and /proc/sys writable
+                // (the kernel takes only namespaced sysctls from a user namespace), and SELinux's
+                // type for a container engine in a container (`container_init_t` refuses the proc).
+                spec.security_opts
+                    .push("unmask=/sys/fs/cgroup:/proc/sys".into());
+                spec.security_opts
+                    .push("label=type:container_engine_t".into());
+            }
+        }
         spec
     })
+}
+
+/// Prototype: Docker inside the env (`UMPIO_PROTO_DOCKER=1`), not a setting yet.
+fn proto_docker() -> bool {
+    std::env::var_os("UMPIO_PROTO_DOCKER").is_some()
 }
 
 /// What `sudo = false` adds to the dev container: no process in it gains privileges through
