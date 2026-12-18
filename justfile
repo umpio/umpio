@@ -85,11 +85,11 @@ types:
 it:
     cargo test -p integration -- --ignored --test-threads=1
 
-# End to end, pull-on-stop, gRPC, shares, servers, an older config format and the UI's
-# terminal: envs made and removed in this build's instance (`umpio-dev`). Needs a container
-# runtime and `just images`.
+# End to end, pull-on-stop, gRPC, shares, servers, an older config format, the UI's terminal,
+# sudo off and a company proxy: envs made and removed in this build's instance (`umpio-dev`).
+# Needs a container runtime and `just images`.
 e2e:
-    cargo test -p cli --test pull_on_stop --test grpc --test shares --test mounts --test servers --test old_config --test terminal --test sudo -- --ignored --nocapture
+    cargo test -p cli --test pull_on_stop --test grpc --test shares --test mounts --test servers --test old_config --test terminal --test sudo --test proxy -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:
@@ -214,6 +214,87 @@ shots *args: ui-build
     export UMPIO_BIN="$umpio" UMPIO_SHOT_ENV=demo
     mkdir -p docs/screenshots
     cd frontend && {{yarn}} shots {{args}}
+
+# A shell in an env behind a company proxy, for trying things by hand: squid with a Basic login
+# (`lab`, password `lab`) on top of its default rules, or with `mitm` mitmproxy inspecting TLS,
+# its CA in config.toml's `cas`. The proxy runs in the runtime, on port 13128 of this machine's
+# 127.0.0.1, which envs reach in umpio's podman VM and Docker Desktop (`just e2e` runs a proxy
+# test on every runtime); the env is `proxy-lab` in a throwaway UMPIO_HOME, run by the debug
+# build, with pypi.org and github.com allowed. Leaves nothing behind but the proxy's image.
+proxy-lab kind="squid":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{kind}}" in squid | mitm) ;; *) echo "proxy-lab: squid or mitm" >&2; exit 1 ;; esac
+    case "{{os()}}:{{runtime}}" in
+        linux:* | *:container*)
+            echo "proxy-lab: envs reach this machine's 127.0.0.1 only in umpio's podman VM" \
+                "or Docker Desktop; \`just e2e\` tests the proxy here" >&2
+            exit 1 ;;
+    esac
+    cargo build -p cli
+    umpio="{{target}}/debug/umpio"
+    env=proxy-lab
+    proxy="proxy-lab-{{kind}}"
+    port=13128
+    if "$umpio" status -e "$env" >/dev/null 2>&1; then
+        echo "umpio-dev has an env \`$env\`; remove it first" >&2
+        exit 1
+    fi
+    real_config="$HOME/.config/umpio-dev"
+    [ -n "${UMPIO_HOME:-}" ] && real_config="$UMPIO_HOME/config"
+    export UMPIO_HOME="$(mktemp -d)"
+    # The runtime settings (umpio's VM, gVisor) come from your setup; nothing else does.
+    mkdir -p "$UMPIO_HOME/config"
+    cp "$real_config/config.toml" "$UMPIO_HOME/config/"
+    cleanup() {
+        "$umpio" rm -e "$env" --yes >/dev/null 2>&1 || true
+        {{runtime}} rm -f "$proxy" >/dev/null 2>&1 || true
+        rm -rf "$UMPIO_HOME"
+    }
+    trap cleanup EXIT
+    trap 'exit 130' INT TERM
+    if [ "{{kind}}" = squid ]; then
+        export LAB_PASSWORD=lab
+        {{runtime}} run -d --name "$proxy" -p "127.0.0.1:$port:3128" \
+            -e "LAB_LOGIN=lab:$(openssl passwd -1 "$LAB_PASSWORD")" \
+            --entrypoint sh docker.io/ubuntu/squid -c '
+            printf "%s\n" "$LAB_LOGIN" >/etc/squid/passwd
+            # First: the image allows its local networks before anything conf.d adds.
+            { printf "%s\n" \
+                "auth_param basic program /usr/lib/squid/basic_ncsa_auth /etc/squid/passwd" \
+                "acl lab proxy_auth REQUIRED" "http_access deny !lab"
+              cat /etc/squid/squid.conf; } >/etc/squid/lab.conf
+            exec entrypoint.sh -f /etc/squid/lab.conf -NYC' >/dev/null
+        log="{{runtime}} exec $proxy tail -f /var/log/squid/access.log"
+    else
+        {{runtime}} run -d --name "$proxy" -p "127.0.0.1:$port:8080" \
+            docker.io/mitmproxy/mitmproxy mitmdump >/dev/null
+        pem="$UMPIO_HOME/mitmproxy-ca.pem"
+        for _ in $(seq 60); do
+            {{runtime}} cp "$proxy:/home/mitmproxy/.mitmproxy/mitmproxy-ca-cert.pem" "$pem" \
+                2>/dev/null && break
+            sleep 0.5
+        done
+        [ -s "$pem" ] || { echo "mitmproxy made no CA" >&2; exit 1; }
+        conf="$UMPIO_HOME/config/config.toml"
+        if grep -q '^cas = \[' "$conf"; then
+            sed -i.old "s|^cas = \[|cas = [\"$pem\", |" "$conf"
+        else
+            { printf 'cas = ["%s"]\n' "$pem"; cat "$conf"; } >"$conf.new"
+            mv "$conf.new" "$conf"
+        fi
+        log="{{runtime}} logs -f $proxy"
+    fi
+    "$umpio" proxy set "http://localhost:$port"
+    if [ "{{kind}}" = squid ]; then
+        "$umpio" proxy login --username lab --password env:LAB_PASSWORD
+    fi
+    "$umpio" init --virtual --name "$env" --yes
+    "$umpio" allow -e "$env" pypi.org
+    "$umpio" allow -e "$env" github.com
+    echo "The proxy's log: $log"
+    echo "More hosts: UMPIO_HOME=$UMPIO_HOME $umpio allow -e $env <host>"
+    "$umpio" shell -e "$env"
 
 # A Claude Code session serves the folder too while it runs (`nib-local` in .mcp.json). The two
 # variants differ only in colours: an edit to one goes in the other too.

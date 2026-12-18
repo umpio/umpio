@@ -89,6 +89,12 @@ pub struct Rewind<IO> {
     io: IO,
 }
 
+impl<IO> Rewind<IO> {
+    pub fn new(head: Vec<u8>, io: IO) -> Self {
+        Rewind { head, at: 0, io }
+    }
+}
+
 impl<IO: AsyncRead + Unpin> AsyncRead for Rewind<IO> {
     fn poll_read(
         mut self: Pin<&mut Self>,

@@ -2557,3 +2557,284 @@ fn a_start_that_waits_on_a_network_ends_naming_it() {
 fn show(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
+
+#[test]
+fn a_company_proxy_is_config_tomls_and_one_it_cant_use_is_refused_naming_the_fix() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    let proxy = |p: &str| std::fs::write(&global, format!("{text}\n[proxy]\n{p}")).unwrap();
+
+    proxy(
+        "url = \"http://proxy.corp.example:8080\"\nno_proxy = [\"*.corp.example\"]\n\
+         login = { username = \"alice\", password = \"env:PROXY_PW\" }\n",
+    );
+    h.ok(&["status", "-e", "web"]);
+
+    for (bad, said) in [
+        (
+            "url = \"https://proxy.corp.example:8443\"\n",
+            "[proxy] url:",
+        ),
+        (
+            "url = \"http://proxy.corp.example:8080\"\nno_proxy = [\".corp.example\"]\n",
+            "[proxy] no_proxy:",
+        ),
+    ] {
+        proxy(bad);
+        let out = h.run(&["status", "-e", "web"]);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(out.stderr.contains(said), "{}", out.stderr);
+    }
+
+    // An env's own file names none: every env leaves the same way.
+    std::fs::write(&global, &text).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}\n[proxy]\nurl = \"http://proxy.corp.example:8080\"\n"),
+    );
+    let out = h.run(&["status", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("the company proxy is this machine's, for every env"),
+        "{}",
+        out.stderr
+    );
+}
+
+#[test]
+fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let config = || std::fs::read_to_string(&global).unwrap();
+    let said = |args: &[&str]| flat(&h.ok(args).all());
+
+    assert!(said(&["proxy"]).contains("none: envs reach their upstreams directly"));
+    let json_proxy = || {
+        let out = h.ok(&["status", "-e", "web", "--json"]).stdout;
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["proxy"].clone()
+    };
+    assert_eq!(json_proxy(), serde_json::Value::Null);
+    let set = said(&[
+        "proxy",
+        "set",
+        "http://Proxy.Corp.Example:8080",
+        "--no-proxy",
+        "*.corp.example,10.0.0.0/8",
+        "--by-address",
+    ]);
+    for says in [
+        "proxy proxy.corp.example:8080 (config.toml)",
+        "goes direct *.corp.example, 10.0.0.0/8, this machine and private addresses",
+        "dialed by the address the gate checked",
+        "applies as each env starts",
+    ] {
+        assert!(set.contains(says), "{says}: {set}");
+    }
+    assert!(config().contains("by_address = true"), "{}", config());
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    assert!(
+        status.contains("proxy through proxy.corp.example:8080 but what goes direct"),
+        "{status}"
+    );
+    assert_eq!(json_proxy(), "proxy.corp.example:8080");
+
+    // A login: its password a ref, never on the command line as itself.
+    let login = said(&[
+        "proxy",
+        "login",
+        "--username",
+        "alice",
+        "--password",
+        "env:PROXY_PW",
+    ]);
+    assert!(login.contains("user alice"), "{login}");
+    let out = h.run(&["proxy", "login", "--username", "alice"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("`umpio proxy login --username <name> --password <REF>`"),
+        "{}",
+        out.stderr
+    );
+    for (args, says) in [
+        (
+            &["proxy", "set", "https://proxy:8443"][..],
+            "over http:// only",
+        ),
+        (
+            &[
+                "proxy",
+                "set",
+                "http://proxy:8080",
+                "--no-proxy",
+                ".corp.example",
+            ][..],
+            "`--no-proxy` `.corp.example`: write",
+        ),
+        (
+            &["proxy", "set"][..],
+            "`umpio proxy set http://<host>:<port>`",
+        ),
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(flat(&out.stderr).contains(says), "{says}: {}", out.stderr);
+    }
+
+    // A wildcard behind a proxy that resolves names carries a risk; by address it doesn't.
+    h.ok(&["proxy", "set", "http://proxy.corp.example:8080"]);
+    assert!(config().contains("username = \"alice\""), "{}", config());
+    let out = h.run(&["allow", "-e", "web", "*.example.app"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.all()).contains("behind the company proxy, the names *.example.app covers"),
+        "{}",
+        out.all()
+    );
+
+    let off = said(&["proxy", "off"]);
+    assert!(off.contains("alice, kept for when a proxy is set"), "{off}");
+    assert!(!config().contains("url"), "{}", config());
+    assert!(config().contains("username = \"alice\""), "{}", config());
+    h.ok(&["proxy", "off", "--login"]);
+    assert!(!config().contains("[proxy]"), "{}", config());
+
+    // Under the baseline's proxy, config.toml adds to it and replaces nothing.
+    std::fs::write(
+        h.dir.path().join("umpio/baseline.toml"),
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\n",
+    )
+    .unwrap();
+    for args in [
+        &["proxy", "set", "http://localhost:3128"][..],
+        &["proxy", "set", "--no-proxy", "*.lab.example"][..],
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(
+            flat(&out.stderr).contains("organization baseline"),
+            "{}",
+            out.stderr
+        );
+    }
+    let set = said(&["proxy", "set", "--private-via-proxy", "*.dmz.example"]);
+    assert!(
+        set.contains("proxy.corp.example:8080 (the organization baseline,"),
+        "{set}"
+    );
+    assert!(set.contains("private via it *.dmz.example"), "{set}");
+    let off = said(&["proxy", "off"]);
+    assert!(
+        off.contains("umpio proxy login; the rest is the organization baseline's")
+            && !off.contains("umpio proxy set"),
+        "{off}"
+    );
+}
+
+#[test]
+fn doctor_network_fails_on_a_company_proxy_that_doesnt_answer() {
+    let h = Home::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    h.ok(&["proxy", "set", &format!("http://localhost:{port}")]);
+    let out = h.run(&["doctor", "--network"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    let said = flat(&out.stdout);
+    assert!(
+        said.contains("didn't answer") && said.contains("envs reach nothing through it"),
+        "{said}"
+    );
+}
+
+#[test]
+fn doctor_says_when_this_machines_proxy_isnt_the_one_envs_use() {
+    let h = Home::new();
+    // Lowercase first, as curl reads them: whatever this machine's shell sets loses to these.
+    let vars = [
+        ("https_proxy", "http://jdoe:pw@proxy.corp.example:8080"),
+        ("no_proxy", ".corp.example,localhost"),
+    ];
+    let doctor = |vars: &[(&str, &str)]| flat(&h.run_with(&["doctor"], vars).stdout);
+    let said = doctor(&vars);
+    for says in [
+        "proxy: none, envs dial directly",
+        "proxy: this machine's traffic goes through http://proxy.corp.example:8080 \
+         (HTTPS_PROXY), and envs' doesn't; `umpio setup` offers it",
+    ] {
+        assert!(said.contains(says), "{says}: {said}");
+    }
+    assert!(!said.contains("jdoe") && !said.contains(":pw@"), "{said}");
+
+    h.ok(&["proxy", "set", "http://Proxy.corp.example:8080"]);
+    let said = doctor(&vars);
+    assert!(
+        said.contains("proxy: proxy.corp.example:8080 (config.toml)"),
+        "{said}"
+    );
+    // Linux's gVisor line says "this machine's kernel".
+    assert!(
+        !said.contains("this machine's traffic") && !said.contains("this machine's own"),
+        "{said}"
+    );
+    h.ok(&["proxy", "set", "http://localhost:3128"]);
+    let said = doctor(&vars);
+    assert!(
+        said.contains(
+            "this machine's own is http://proxy.corp.example:8080 (HTTPS_PROXY), not the one \
+             envs use; `umpio proxy set http://proxy.corp.example:8080`"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_baselines_proxy_wins_and_status_says_what_of_config_tomls_is_left_out() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!(
+            "{text}\n[proxy]\nurl = \"http://localhost:3128\"\nno_proxy = [\"*.lab.example\"]\n"
+        ),
+    )
+    .unwrap();
+    let baseline = h.dir.path().join("umpio/baseline.toml");
+    std::fs::write(
+        &baseline,
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\nno_proxy = [\"*.corp.example\"]\n",
+    )
+    .unwrap();
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    for says in [
+        &format!(
+            "baseline {}: every env through the company proxy proxy.corp.example:8080",
+            baseline.display()
+        ),
+        "config.toml's [proxy] url `http://localhost:3128` is left out",
+        "config.toml's [proxy] no_proxy `*.lab.example` is left out",
+        "`umpio proxy off` removes it",
+    ] {
+        assert!(status.contains(says), "{says}: {status}");
+    }
+
+    // A login is a person's: a baseline holding one doesn't load, and says where to look.
+    std::fs::write(
+        &baseline,
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\n\
+         login = { username = \"svc\", password = \"env:PW\" }\n",
+    )
+    .unwrap();
+    let out = h.run(&["status", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    let said = flat(&out.stderr);
+    assert!(
+        said.contains("[proxy] login: a login is a person's"),
+        "{said}"
+    );
+}

@@ -169,6 +169,7 @@ hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 | `[credentials.*]`                                                         | yes      | in `[library.<name>]`, not `azure` | asked for in `[needs]`                                |
 | the rest of the example above                                             | yes      |                                    |                                                       |
 | `cas`, `editor`, `notifications`, `runtime`, `prune_after`, `[sources.*]` |          | yes                                |                                                       |
+| `[proxy]`                                                                 |          | yes                                |                                                       |
 | `[needs]`, `[repos.<name>]`                                               |          |                                    | yes ([projects](projects.md#team-settings-umpiotoml)) |
 
 `config.toml` is the lowest layer, the accepted `umpio.toml` comes next, and the env's file
@@ -233,6 +234,7 @@ oauth_token = "op://Private/claude/token"
 | `[sandbox_secrets]`, `[env]`                         | variables: secrets the code reads, plain values              | [environment variables](guides/env-vars.md)                             |
 | `[shares.<name>]`                                    | a folder kept live at `/shares/<name>`, or mounted there     | [shares](guides/shares.md), [below](#shares)                            |
 | `[cas.<name>]`                                       | an internal CA, for its hosts                                | [below](#cas)                                                           |
+| `[proxy]` in `config.toml`                           | the company proxy every env's egress goes through            | [below](#company-proxy)                                                 |
 | `[agents.<name>]`                                    | an agent's model, effort and arguments                       | [agent settings](guides/agent-settings.md)                              |
 | `[install]`                                          | packages, setup commands and toolchains                      | [below](#toolchains)                                                    |
 | `[resources]`                                        | the dev container's CPUs and memory                          |                                                                         |
@@ -358,9 +360,57 @@ name in one of these places:
 
 A `[cas.<name>]` never covers a public suffix or a host the gate adds a credential on. On
 macOS, `umpio setup` offers the roots the Mac trusts beyond the public ones, and keeps the file
-that holds them current. The dev container trusts these CAs too, for what reaches it unread (a
+that holds them current; behind a company proxy that inspects TLS, it offers the root the proxy
+signs with ([below](#company-proxy)). The dev container trusts these CAs too, for what reaches it unread (a
 tunnel), and a change to them restarts the dev container on the next `up`. A project asks for a
 CA with `[needs.ca.<name>]` ([projects](projects.md#team-settings-umpiotoml)).
+
+## Company proxy
+
+Where the network lets nothing out but the company's HTTP proxy, the gate and the vault dial
+through it. The sandbox doesn't change: its proxy is still the gate, which applies the policy
+first, so a request the policy denies never reaches the company proxy. The proxy is this
+machine's, so it lives in `config.toml` for every env, and `umpio proxy set` and
+`umpio proxy login` write it. `umpio setup` offers the proxy this machine uses, as its proxy
+variables, macOS's network settings or Windows's Internet Settings name it, and
+`umpio doctor` says when that proxy and the one envs use differ.
+
+```toml
+# config.toml
+[proxy]
+url = "http://proxy.corp.example:8080"   # http:// only; localhost for a helper here, such as px
+no_proxy = ["*.corp.example", "corp.example", "10.0.0.0/8"]   # these go direct
+private_via_proxy = ["*.dmz.example"]    # private targets that go through it instead
+# by_address = true                      # ask for the address the gate checked, not the name
+login = { username = "jdoe", password = "keyring:umpio/proxy.jdoe" }   # Basic
+```
+
+This machine and private addresses (a rule with `allow_private` reaches them) go direct, and
+so does whatever `no_proxy` names, by its name or an address it resolves to. Everything else
+goes through the proxy, and when the proxy refuses, the request fails: the gate never falls
+back to a direct dial. A `no_proxy` entry is a host, a wildcard (`*.corp.example`), an address
+or a CIDR, and covers every port. Write `corp.example` and `*.corp.example` for what proxy
+variables write as `.corp.example`. `private_via_proxy` sends private targets through the
+proxy, for an intranet reached only through it, and `no_proxy` wins where both name a target.
+
+The gate asks the proxy for a name, which the proxy resolves. Where the name resolves on this
+machine too, the gate refuses a private answer before it asks, but the proxy may resolve the
+name otherwise, so a rule for a wildcard (`*.example.app`) carries a risk that `umpio allow`
+and `umpio approve` show. `by_address = true` asks the proxy for the address the gate checked
+instead, which keeps that check exact. Proxies that filter by name may refuse an address, and
+every name must then resolve here.
+
+The login's password is a secret ref, which the vault holds like any credential and the gate
+sends only to the proxy. A proxy that asks for NTLM or Kerberos, or a PAC file that picks the
+proxy, takes a helper on this machine that speaks them, such as px, as the proxy
+([guide](guides/company-proxy.md)). A proxy that
+inspects TLS signs every site with a CA of its own, which `cas` trusts for every host. An env's
+file and a `umpio.toml` never name a proxy.
+
+`umpio setup` and `umpio doctor --network` open a tunnel through the proxy to ghcr.io, where
+umpio's images come from, and say what stands in the way: a login the proxy wants, its refusal,
+or a certificate no public root vouches for. When the proxy inspects TLS with a root this
+machine trusts, setup offers that root to every env, in a file that `cas` names.
 
 ## sudo
 
@@ -390,6 +440,11 @@ version = 2
 any_host = false   # no rule for every host (`*`, `0.0.0.0/0`, `::/0`), no open egress
 tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over HTTPS
 gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
+cas = ["/Library/Application Support/umpio/corp-root.pem"]   # trusted for every host
+
+[proxy]            # every env through the company proxy; no login, a person's
+url = "http://proxy.corp.example:8080"
+no_proxy = ["*.corp.example", "corp.example"]
 ```
 
 `umpio allow`, `umpio approve`, `umpio egress open`, `umpio init` and the UI refuse what the
@@ -400,6 +455,12 @@ it. A `umpio.toml`'s rules that are left out show in its review. Under `gvisor =
 with `isolation = "container"` still runs on gVisor, and no env starts on a runtime without
 gVisor (Docker, or podman before `umpio setup`). A baseline file that doesn't load stops every
 command that applies a config.
+
+The baseline's `[proxy]` takes the [company proxy](#company-proxy) out of each developer's
+hands. Its `url` and `no_proxy` are what every env uses, so `config.toml`'s are left out,
+while `config.toml` keeps what only adds to it: the login, more `private_via_proxy` targets
+and `by_address = true`. Its `cas` are CA files of this machine, named from the root, that
+every env trusts for every host, as a company that inspects TLS needs.
 
 ## Toolchains
 

@@ -159,6 +159,8 @@ pub fn ensure_vault(ctx: &Ctx) -> Result<VaultStatus> {
 /// image (owned by its user) on Apple, where it publishes one socket from there.
 const VAULT_SOCKETS: &str = shared::identity::VAULT_SOCKETS_DIR;
 const APPLE_VAULT_SOCKET: &str = shared::dir!(vault_sockets, "vault.sock");
+/// Where the vault's mints on Apple reach a company proxy on a private address (`hostdial.rs`).
+const APPLE_VAULT_DIAL: &str = shared::dir!(vault_sockets, "dial.sock");
 
 /// The vault from its image `image_id`, its egress network and its socket volume, and what it
 /// holds once it answers. `up`s at once make one vault: each waits on [`vault_lock`] while
@@ -178,11 +180,27 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
         &names::vault(),
         &up,
     )?;
+    if apple {
+        #[cfg(unix)]
+        if let Some(dir) = vault_socket(ctx).parent() {
+            own_dir(dir)?;
+        }
+    } else {
+        rt.create_volume(&names::vault_sockets(), &labels("", "vault"))?;
+    }
+    start_or_create(ctx, &vault_spec(ctx), image_id, None)?;
+    wait_until(Duration::from_secs(20), || ctl::vault_status(rt).ok())
+        .context("vault did not come up")
+}
+
+/// The vault's container, on its egress network.
+fn vault_spec(ctx: &Ctx) -> RunSpec {
+    let rt = &ctx.rt;
     let mut spec = RunSpec {
         name: names::vault(),
         image: ctx.image("vault"),
         hostname: Some(names::vault()),
-        networks: vec![(net, None)],
+        networks: vec![(names::vault_out_net(), None)],
         env: vec![
             (vars::CTL_SOCKET.into(), shared::ctl::CTL_SOCKET.into()),
             (vars::VAULT_SOCKETS.into(), VAULT_SOCKETS.into()),
@@ -199,27 +217,35 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
         log_mb: Some(VAULT_LOG_MB),
         ..Default::default()
     };
-    if apple {
+    // A company proxy on this machine (px) is `host.docker.internal` to the vault's mints too,
+    // which Docker Engine on Linux knows only when told.
+    if rt.flavor == Flavor::Docker {
+        spec.add_hosts
+            .push((shared::THIS_MACHINE.into(), "host-gateway".into()));
+    }
+    if rt.flavor == Flavor::Apple {
         // A volume there is attached to one running container, and a socket on a tmpfs or a
         // read-only root is not published: the vault's own folder holds the one socket.
         let host = vault_socket(ctx);
-        #[cfg(unix)]
-        if let Some(dir) = host.parent() {
-            own_dir(dir)?;
-        }
+        // A company proxy is dialed as the gates dial: on a private address from the Mac,
+        // and on this machine at the VM's gateway.
         spec.env = vec![
             (vars::CTL_SOCKET.into(), shared::ctl::CTL_SOCKET.into()),
             (vars::VAULT_SOCKET.into(), APPLE_VAULT_SOCKET.into()),
+            (vars::HOST_DIAL.into(), APPLE_VAULT_DIAL.into()),
+            (vars::HOST_GATEWAY.into(), "route".into()),
         ];
         spec.mounts.clear();
         spec.read_only = false;
-        spec.published_sockets = vec![(host.display().to_string(), APPLE_VAULT_SOCKET.into())];
-    } else {
-        rt.create_volume(&names::vault_sockets(), &labels("", "vault"))?;
+        spec.published_sockets = vec![
+            (host.display().to_string(), APPLE_VAULT_SOCKET.into()),
+            (
+                vault_dial_socket(ctx).display().to_string(),
+                APPLE_VAULT_DIAL.into(),
+            ),
+        ];
     }
-    start_or_create(ctx, &spec, image_id, None)?;
-    wait_until(Duration::from_secs(20), || ctl::vault_status(rt).ok())
-        .context("vault did not come up")
+    spec
 }
 
 /// The install's lock on starting its vault (`<data>/vault.lock`), held until the vault answers.
@@ -1639,6 +1665,12 @@ pub fn vault_socket(ctx: &Ctx) -> PathBuf {
     socket_dir(data.join("vault")).join("vault.sock")
 }
 
+/// Where the watcher opens the vault's links to dial private addresses on Apple, beside
+/// [`vault_socket`].
+pub fn vault_dial_socket(ctx: &Ctx) -> PathBuf {
+    vault_socket(ctx).with_file_name("dial.sock")
+}
+
 /// Create `dir` for an env's link sockets, only this user's: a folder someone else made or can
 /// enter (a shared temp dir) is refused, so nobody else's socket stands in for the gate.
 #[cfg(unix)]
@@ -2448,6 +2480,53 @@ mod tests {
         std::fs::create_dir_all(ctx.paths.envs_dir()).unwrap();
         std::fs::write(ctx.paths.env_config("web"), text).unwrap();
         ctx
+    }
+
+    /// The vault reaches a company proxy as the gates do: on Docker, this machine by its name;
+    /// on Apple, through the Mac's dialer for a private address and the VM's gateway for this
+    /// machine, both of its sockets published.
+    #[test]
+    fn the_vault_reaches_a_company_proxy_as_the_gates_do() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = |flavor| {
+            let mut ctx = with_env(dir.path(), "");
+            ctx.rt.flavor = flavor;
+            ctx
+        };
+        let docker = vault_spec(&ctx(Flavor::Docker));
+        assert_eq!(
+            docker.add_hosts,
+            [(shared::THIS_MACHINE.to_string(), "host-gateway".to_string())]
+        );
+        assert!(docker.published_sockets.is_empty());
+
+        let ctx = ctx(Flavor::Apple);
+        let apple = vault_spec(&ctx);
+        for (var, value) in [
+            (vars::HOST_DIAL, APPLE_VAULT_DIAL),
+            (vars::HOST_GATEWAY, "route"),
+            (vars::VAULT_SOCKET, APPLE_VAULT_SOCKET),
+        ] {
+            assert!(
+                apple.env.contains(&(var.to_string(), value.to_string())),
+                "{var}: {:?}",
+                apple.env
+            );
+        }
+        assert_eq!(
+            apple.published_sockets,
+            [
+                (
+                    vault_socket(&ctx).display().to_string(),
+                    APPLE_VAULT_SOCKET.to_string()
+                ),
+                (
+                    vault_dial_socket(&ctx).display().to_string(),
+                    APPLE_VAULT_DIAL.to_string()
+                ),
+            ]
+        );
+        assert!(apple.mounts.is_empty() && apple.add_hosts.is_empty());
     }
 
     /// An `up` that finds another starting the vault asks the runtime nothing until that is

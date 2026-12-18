@@ -213,8 +213,9 @@ pub fn diff(old: &ProjectConfig, new: &ProjectConfig) -> Vec<String> {
     out
 }
 
-/// The credentials of yours that the rules `new` adds over `old` would carry (`policy` is the
-/// env's), one line each below the diff.
+/// The credentials of yours that the rules `new` adds over `old` would carry, and the names
+/// the company proxy would resolve for them (`policy` is the env's), one line each below the
+/// diff.
 pub(super) fn credentials_reached(
     policy: &Policy,
     old: &ProjectConfig,
@@ -222,7 +223,11 @@ pub(super) fn credentials_reached(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for r in new.allow.iter().filter(|r| !old.allow.contains(r)) {
-        for why in policy.credentials_reached(r) {
+        for why in policy
+            .credentials_reached(r)
+            .into_iter()
+            .chain(policy.proxied_names(r))
+        {
             out.push(format!("! {:<8} {}: {why}", "allow", display(&r.host)));
         }
     }
@@ -337,6 +342,32 @@ mod tests {
             ]
         );
         assert!(credentials_reached(&policy, &new, &new).is_empty());
+    }
+
+    #[test]
+    fn a_projects_wildcard_behind_a_proxy_that_resolves_names_says_so() {
+        let mut policy = shared::policy::Policy {
+            upstream_proxy: Some(shared::proxy::UpstreamProxy {
+                host: "proxy.corp.example".into(),
+                port: 8080,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let old = parse("[[allow]]\nhost = \"docs.rs\"").unwrap();
+        let new = parse(
+            "[[allow]]\nhost = \"docs.rs\"\n[[allow]]\nhost = \"*.example.app\"\n\
+             [[allow]]\nhost = \"api.example.app\"",
+        )
+        .unwrap();
+        let said = credentials_reached(&policy, &old, &new);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("! allow    *.example.app: behind the company proxy"),
+            "{said:?}"
+        );
+        policy.upstream_proxy.as_mut().unwrap().by_address = true;
+        assert!(credentials_reached(&policy, &old, &new).is_empty());
     }
 
     #[test]

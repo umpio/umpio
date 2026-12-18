@@ -151,6 +151,16 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies
   with the most specific match, which holds every key covering it) and the dev container's
   store (`env/cas`, which init.sh installs). A `umpio.toml` only asks (`[needs.ca]`).
+- `proxy/` (`umpio proxy`) owns config.toml's `[proxy]`, the company proxy the gate and the
+  vault dial through (`shared::proxy` routes and speaks CONNECT); `compile/proxy.rs` makes the
+  policy's `upstream_proxy`, under the baseline's `[proxy]`, a requirement to which config.toml
+  adds only its login, `private_via_proxy` and `by_address = true`. Only this machine's files
+  name a proxy. The sandbox's proxy stays the gate, so the policy runs before any dial; this
+  machine and private targets go direct unless `private_via_proxy` names them, `no_proxy` wins,
+  and a refusal never falls back to a direct dial. The login's password is the vault's `proxy`
+  binding, sent to the proxy alone. `detect.rs` reads this machine's proxy for setup and
+  doctor; `probe.rs` opens a tunnel from here to ghcr.io (setup, `doctor --network`) and
+  offers an inspecting proxy's root only where this machine already trusts it.
 - `needs.rs` owns its `[needs]`: one `Need` variant per kind, with its check, review line,
   snippet and question in one `impl`. What the team knows of a need is a table named as it
   (`[needs.azure]`, `[needs.custom.<name>]`), offered first; the answer goes in the
@@ -262,10 +272,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   macOS's NAT for VMs translates only out of the primary interface (pf anchor
   `com.apple.internet-sharing/shared_v4`), never onto a
   VPN, so the gate's dials under an `allow_private` rule, to private and public addresses
-  (`host::leaves_host`), go over links the watcher opens to its published `dial.sock`
-  (`gate/src/hostdial.rs`); the watcher checks the address again and connects from the Mac
-  (`cli/src/hostdial.rs`), refusing its own addresses and the runtime's networks, which the
-  gate then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
+  (`host::leaves_host`), and the vault's to a company proxy go over links the watcher opens to
+  each one's published `dial.sock` (`shared/src/hostdial.rs`); the watcher checks the address
+  again and connects from the Mac (`cli/src/hostdial.rs`), refusing its own addresses and the
+  runtime's networks, which the gate or vault then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
   (`UMPIO_EVENTS_FILE`), which umpio reads through `umpio-gate events` (`events::in_file`),
   and init.sh closes the dev container's output once ready (`UMPIO_OUTPUT=startup`).
   A volume is a sparse disk image that keeps what deleted files used unless its filesystem
@@ -420,10 +430,11 @@ to one of these changes the test named for it, on purpose, and this list with it
   as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
   `umpio.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
-- **Risk is decided once:** `validate_rule`, the organization baseline and
-  `Policy::credentials_reached`, through `rules::risks`. `umpio approve`, the UI
-  (`rules::approval_risks`) and the sandbox's own output (`risks_said`) show that list and add
-  none of their own; a baseline refusal names the narrowing it allows (`--host`, `--inspect`).
+- **Risk is decided once:** `validate_rule`, the organization baseline,
+  `Policy::credentials_reached` and `Policy::proxied_names`, through `rules::risks`.
+  `umpio approve`, the UI (`rules::approval_risks`) and the sandbox's own output
+  (`risks_said`) show that list and add none of their own; a baseline refusal names the
+  narrowing it allows (`--host`, `--inspect`).
 - **Less, never more:** an approval may narrow to read, methods, paths, one host of a
   wildcard or range, or a tunnel inspected (`Narrowing`, `AccessRequest::grant`), and nothing
   wider. The UI offers each, with the hosts the env tried, and shows the `umpio approve`
@@ -457,7 +468,8 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, mounts,
-  servers on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
+  servers on this machine, an older config format, the UI's terminal, sudo off and a company
+  proxy of the test's own, against a runtime:
   envs made and removed in the `umpio-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'

@@ -110,15 +110,29 @@ pub fn bind_vault(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -
 }
 
 fn bind(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -> Result<()> {
-    ctl::vault::<bool>(
-        &ctx.rt,
-        &VaultCtl::Bind {
-            env: env.into(),
-            token_sha256: hex::encode(Sha256::digest(state.vault_token.as_bytes())),
-            bindings: compiled.bindings.clone(),
-        },
-    )?;
+    ctl::vault::<bool>(&ctx.rt, &bind_message(env, state, compiled))?;
     Ok(())
+}
+
+/// What [`bind`] sends. Of the CAs, only those for every host (config.toml's and the
+/// baseline's `cas`, an inspecting proxy's root): the vault sends secrets to hosts that no
+/// check of an env's `[cas]` covers (`login.microsoftonline.com`), so a CA trusted for some
+/// hosts stays the gate's.
+fn bind_message(env: &str, state: &EnvState, compiled: &Compiled) -> VaultCtl {
+    let cas = compiled
+        .policy
+        .upstream_cas
+        .iter()
+        .filter(|(scope, _)| scope.as_str() == "*")
+        .map(|(scope, pem)| (scope.clone(), pem.clone()))
+        .collect();
+    VaultCtl::Bind {
+        env: env.into(),
+        token_sha256: hex::encode(Sha256::digest(state.vault_token.as_bytes())),
+        bindings: compiled.bindings.clone(),
+        proxy: compiled.policy.upstream_proxy.clone(),
+        cas,
+    }
 }
 
 /// Load those of `refs` the vault is missing, prompting the user's secret store only for
@@ -510,12 +524,12 @@ fn runtime_env(ctx: &Ctx, compiled: &Compiled) -> Result<BTreeMap<String, String
 const RUN_DIR: &str = shared::identity::RUN_DIR;
 const ENV_SUM: &str = "env.sum";
 
-/// The sum of what [`bind_vault`] gives the vault: the env's token and bindings (refs, never
-/// values).
-/// None when they don't serialize: then nothing is taken as held.
+/// The sum of what [`bind_vault`] gives the vault: the env's token, its bindings (refs, never
+/// values), the company proxy and the CAs. None when they don't serialize: then nothing is
+/// taken as held.
 fn bindings_sum(state: &EnvState, compiled: &Compiled) -> Option<String> {
-    let bindings = serde_json::to_string(&compiled.bindings).ok()?;
-    Some(sum_of(&format!("{}\n{bindings}", state.vault_token)))
+    let sent = serde_json::to_string(&bind_message("", state, compiled)).ok()?;
+    Some(sum_of(&format!("{}\n{sent}", state.vault_token)))
 }
 
 /// Fingerprint of what the runtime env should hold: variable names, placeholders and secret
@@ -903,6 +917,51 @@ pub(crate) mod tests {
         let asked = again();
         assert_eq!(asked[..3], ["inspect", "apply_policy", "cat"], "{asked:?}");
         assert!(asked.len() > 3, "not written: {asked:?}");
+    }
+
+    /// A change of the company proxy reaches the vault at the next reapply, as a credential's
+    /// does: its mints dial through what it was last bound with.
+    #[cfg(unix)]
+    #[test]
+    fn a_proxy_change_reaches_the_vault_at_the_next_reapply() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut ctx = running_env(d, "");
+        reapplied(&ctx, d);
+        assert_eq!(reapplied(&ctx, d), ["inspect", "apply_policy", "status"]);
+        let at = |url: &str| {
+            Some(crate::config::Proxy {
+                url: Some(url.into()),
+                ..Default::default()
+            })
+        };
+        ctx.global.proxy = at("http://proxy.corp.example:8080");
+        let bound = ["inspect", "bind", "apply_policy", "status"];
+        assert_eq!(reapplied(&ctx, d), bound);
+        assert_eq!(reapplied(&ctx, d), ["inspect", "apply_policy", "status"]);
+        ctx.global.proxy = at("http://proxy.corp.example:3128");
+        assert_eq!(reapplied(&ctx, d), bound);
+        ctx.global.proxy = None;
+        assert_eq!(reapplied(&ctx, d), bound);
+    }
+
+    /// A CA an env trusts for some hosts stays the gate's: the vault sends secrets to hosts
+    /// (`login.microsoftonline.com`) that no check of those hosts covers.
+    #[cfg(unix)]
+    #[test]
+    fn the_vault_gets_only_the_cas_for_every_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = running_env(dir.path(), "");
+        let mut p = env::plan(&ctx, "e").unwrap();
+        p.compiled.policy.upstream_cas = [("*", "every"), ("login.microsoftonline.com", "one")]
+            .map(|(scope, pem)| (scope.to_string(), pem.to_string()))
+            .into();
+        let sent = bind_message("e", p.state.as_ref().unwrap(), &p.compiled);
+        let VaultCtl::Bind { cas, .. } = &sent else {
+            panic!("not a bind");
+        };
+        let scopes: Vec<&str> = cas.keys().map(String::as_str).collect();
+        assert_eq!(scopes, ["*"]);
     }
 
     /// The vault was wiped where this home didn't see it (`umpio lock` of another

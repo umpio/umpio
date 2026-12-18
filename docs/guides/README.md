@@ -15,6 +15,8 @@ and the [README](../../README.md) has the overview.
 - [Azure](azure.md): `az`, terraform and the SDKs as a managed identity.
 - [Cloud APIs](cloud-apis.md): Hetzner, UpCloud, DigitalOcean and Cloudflare.
 - [Private package feeds](package-feeds.md): `umpio feed add`.
+- [A company proxy](company-proxy.md): envs through the proxy, a login, a CA, px for NTLM,
+  Kerberos and PAC files, and image pulls.
 - [Environment variables](env-vars.md): plain values, secrets the code reads and tokens it
   never sees.
 - [Agent settings](agent-settings.md): model and effort, credentials without the prompt,

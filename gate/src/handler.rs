@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use http::header::{
-    CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, TE, TRANSFER_ENCODING, UPGRADE,
+    CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, PROXY_AUTHENTICATE,
+    PROXY_AUTHORIZATION, TE, TRANSFER_ENCODING, UPGRADE,
 };
-use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode, Uri, Version};
+use http::{HeaderMap, HeaderValue, Request, Response, StatusCode, Uri, Version};
 use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
 use hyper::client::conn::{http1 as client1, http2 as client2};
@@ -39,8 +40,8 @@ use crate::respond;
 use crate::screen::screen;
 use crate::state::State;
 use crate::upstream::{
-    CONN_WINDOW, DialError, MAX_HEADER_LIST, Reach, SEND_BUF, STREAM_WINDOW, dial, http1_sender,
-    http2_sender, test_server,
+    CONN_WINDOW, DialError, MAX_HEADER_LIST, Reach, SEND_BUF, STREAM_WINDOW, Went, dial,
+    http1_sender, http2_sender, proxy_login, test_server,
 };
 
 #[derive(Clone, Debug)]
@@ -140,7 +141,7 @@ impl ConnCtx {
     /// takes it (over plain HTTP, h2c as the client spoke it, which gRPC needs end to end),
     /// shared by the client's streams; otherwise HTTP/1.1, one request at a time, at most
     /// `H1_UPSTREAMS` of them in use. Either may be one an earlier request or client
-    /// connection left (`true` with it).
+    /// connection left (`true` with it). How it was dialed comes with it.
     async fn sender(
         &self,
         state: &State,
@@ -148,22 +149,22 @@ impl ConnCtx {
         reach: Reach,
         h2: bool,
         generation: u64,
-    ) -> Result<(Sender, bool), DialError> {
+    ) -> Result<(Sender, bool, Went), DialError> {
         let up = &self.upstreams;
         let dest = Dest::of(t);
         if h2 && !up.h1_only(&dest, generation) {
-            if let Some(s) = up.kept_h2(&dest, reach, generation) {
-                return Ok((Sender::H2(s), true));
+            if let Some((s, went)) = up.kept_h2(&dest, reach, generation) {
+                return Ok((Sender::H2(s), true, went));
             }
             // The first streams wait for one dial and share what it makes.
             let dialing = up.dialing.lock().await;
-            if let Some(s) = up.kept_h2(&dest, reach, generation) {
-                return Ok((Sender::H2(s), true));
+            if let Some((s, went)) = up.kept_h2(&dest, reach, generation) {
+                return Ok((Sender::H2(s), true, went));
             }
             if let Some(kept) = up.pool.take_h2(&dest, reach, generation) {
-                let sender = kept.sender.clone();
+                let (sender, went) = (kept.sender.clone(), kept.went.clone());
                 up.keep_h2(kept);
-                return Ok((Sender::H2(sender), true));
+                return Ok((Sender::H2(sender), true, went));
             }
             if !up.h1_only(&dest, generation) {
                 let dialed = dial(state, &t.host, t.port, t.tls, reach, true).await?;
@@ -174,31 +175,33 @@ impl ConnCtx {
                         reach,
                         generation,
                         sender: sender.clone(),
+                        went: dialed.went.clone(),
                     });
-                    return Ok((Sender::H2(sender), false));
+                    return Ok((Sender::H2(sender), false, dialed.went));
                 }
                 up.pool.set_h1_only(&dest, generation);
                 *lock(&up.h1_only) = Some(dest);
                 drop(dialing);
                 let permit = up.in_use().await;
                 let sender = http1_sender(dialed.io).await?;
-                return Ok((Sender::H1 { sender, permit }, false));
+                return Ok((Sender::H1 { sender, permit }, false, dialed.went));
             }
         }
         let permit = up.in_use().await;
         while let Some(mut kept) = up.pool.take_h1(&dest, reach, generation) {
             if kept.sender.ready().await.is_ok() {
                 let sender = kept.sender;
-                return Ok((Sender::H1 { sender, permit }, true));
+                return Ok((Sender::H1 { sender, permit }, true, kept.went));
             }
         }
         let dialed = dial(state, &t.host, t.port, t.tls, reach, false).await?;
         let sender = http1_sender(dialed.io).await?;
-        Ok((Sender::H1 { sender, permit }, false))
+        Ok((Sender::H1 { sender, permit }, false, dialed.went))
     }
 
     /// `was`, a connection kept from before that closed before a request went out on it,
-    /// replaced by a new one of the same protocol.
+    /// replaced by a new one of the same protocol that went the same way (`went`): the request
+    /// is in the form that way takes.
     async fn redial(
         &self,
         state: &State,
@@ -206,10 +209,17 @@ impl ConnCtx {
         reach: Reach,
         generation: u64,
         was: &mut Sender,
+        went: &Went,
     ) -> Result<(), DialError> {
         match was {
             Sender::H1 { sender, .. } => {
                 let dialed = dial(state, &t.host, t.port, t.tls, reach, false).await?;
+                if dialed.went != *went {
+                    return Err(DialError::Failed(format!(
+                        "the way to {} changed as the request went out; send it again",
+                        t.host
+                    )));
+                }
                 *sender = http1_sender(dialed.io).await?;
             }
             Sender::H2(sender) => {
@@ -226,6 +236,7 @@ impl ConnCtx {
                     reach,
                     generation,
                     sender: sender.clone(),
+                    went: dialed.went,
                 });
             }
         }
@@ -285,11 +296,11 @@ impl Upstreams {
         dest: &Dest,
         reach: Reach,
         generation: u64,
-    ) -> Option<client2::SendRequest<Body>> {
+    ) -> Option<(client2::SendRequest<Body>, Went)> {
         lock(&self.h2)
             .as_ref()
             .filter(|k| k.fits(dest, reach, generation) && !k.sender.is_closed())
-            .map(|k| k.sender.clone())
+            .map(|k| (k.sender.clone(), k.went.clone()))
     }
 
     /// Share `kept` among the client's streams; the one it replaces goes to the pool.
@@ -462,21 +473,25 @@ fn strip_headers<'a>(headers: &mut HeaderMap, names: impl IntoIterator<Item = &'
     }
 }
 
+/// Remove the hop-by-hop headers and those `Connection` names, as [`strip_headers`] reads
+/// names: a login the sandbox sends for a proxy never reaches the company proxy beside the gate's.
 fn strip_hop_by_hop(headers: &mut HeaderMap, keep_upgrade: bool) {
-    let listed: Vec<HeaderName> = headers
+    let listed: Vec<String> = headers
         .get_all(CONNECTION)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(','))
-        .filter_map(|s| HeaderName::from_bytes(s.trim().as_bytes()).ok())
+        .map(|s| s.trim().to_ascii_lowercase().replace('_', "-"))
+        .filter(|s| !s.is_empty())
         .collect();
     let upgrade = headers.get(UPGRADE).cloned();
-    for name in HOP_BY_HOP {
-        headers.remove(*name);
-    }
-    for name in listed {
-        headers.remove(name);
-    }
+    strip_headers(
+        headers,
+        HOP_BY_HOP
+            .iter()
+            .copied()
+            .chain(listed.iter().map(String::as_str)),
+    );
     if keep_upgrade && let Some(u) = upgrade {
         headers.insert(UPGRADE, u);
         headers.insert(CONNECTION, HeaderValue::from_static("upgrade"));
@@ -744,11 +759,14 @@ async fn handle_inner(
         private: allow_private,
         private_only: plain_to_this_machine,
     };
-    let (mut sender, reused) =
+    let (mut sender, reused, went) =
         match connect(&state, &ctx, &target, reach, client_h2, pooled, &mut parts).await {
             Ok(c) => c,
             Err(s) => return stop(ev, s),
         };
+    if policy.upstream_proxy.is_some() {
+        ev.via = Some(went.via());
+    }
     let head = lim.response_head;
     let request = Request::from_parts(parts, body);
     let sent = send(
@@ -759,6 +777,7 @@ async fn handle_inner(
         pooled,
         &mut sender,
         reused,
+        &went,
         request,
         head,
     );
@@ -766,6 +785,11 @@ async fn handle_inner(
         Ok(r) => r,
         Err(s) => return stop(ev, s),
     };
+    if matches!(went, Went::Forward { .. })
+        && let Some(msg) = proxy_wants_login(&state, &resp, &target)
+    {
+        return fail(ev, StatusCode::BAD_GATEWAY, msg);
+    }
     let status = resp.status();
     let h1 = match sender {
         Sender::H1 { sender, permit } => Some((sender, permit)),
@@ -798,6 +822,7 @@ async fn handle_inner(
             reach,
             generation: pooled,
             sender,
+            went,
         };
         rbody = finally(rbody, move |ended| {
             if ended {
@@ -1123,7 +1148,8 @@ fn upload(mut body: Body, max_body: Option<u64>, ctx: &ConnCtx) -> (Body, Arc<At
 }
 
 /// A connection for the request (`ConnCtx::sender`), and `parts` in the form its protocol
-/// takes: whether the connection was kept from before.
+/// takes (absolute, with the proxy's login, for a company proxy that forwards plain HTTP):
+/// whether the connection was kept from before, and how it went.
 async fn connect(
     state: &State,
     ctx: &ConnCtx,
@@ -1132,8 +1158,8 @@ async fn connect(
     client_h2: bool,
     pooled: u64,
     parts: &mut http::request::Parts,
-) -> Result<(Sender, bool), Stop> {
-    let (sender, reused) = match ctx.sender(state, target, reach, client_h2, pooled).await {
+) -> Result<(Sender, bool, Went), Stop> {
+    let (sender, reused, went) = match ctx.sender(state, target, reach, client_h2, pooled).await {
         Ok(s) => s,
         Err(DialError::Denied(reason)) => return Err(Stop::Deny(reason)),
         Err(DialError::Failed(msg)) => return Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg)),
@@ -1150,8 +1176,61 @@ async fn connect(
     } else {
         parts.version = Version::HTTP_11;
         join_cookies(&mut parts.headers);
+        if let Went::Forward { authority } = &went {
+            forwarded(state, parts, authority).await?;
+        }
     }
-    Ok((sender, reused))
+    Ok((sender, reused, went))
+}
+
+/// `parts` as a company proxy takes a plain HTTP request to forward: in absolute form naming
+/// `authority`, with the proxy's login, which goes no further than the proxy.
+async fn forwarded(
+    state: &State,
+    parts: &mut http::request::Parts,
+    authority: &str,
+) -> Result<(), Stop> {
+    let pq = parts.uri.path_and_query().map_or("/", |p| p.as_str());
+    parts.uri = match format!("http://{authority}{pq}").parse() {
+        Ok(u) => u,
+        Err(_) => return Err(Stop::Deny(DenyReason::InvalidHost)),
+    };
+    let policy = state.policy();
+    let Some(proxy) = &policy.upstream_proxy else {
+        return Ok(());
+    };
+    match proxy_login(state, proxy).await {
+        Ok(Some(login)) => {
+            let mut value = HeaderValue::from_str(&login)
+                .map_err(|_| Stop::Fail(StatusCode::BAD_GATEWAY, "the proxy's login".into()))?;
+            value.set_sensitive(true);
+            parts.headers.insert(PROXY_AUTHORIZATION, value);
+            Ok(())
+        }
+        Ok(None) => Ok(()),
+        Err(DialError::Denied(reason)) => Err(Stop::Deny(reason)),
+        Err(DialError::Failed(msg)) => Err(Stop::Fail(StatusCode::BAD_GATEWAY, msg)),
+    }
+}
+
+/// A company proxy's 407 to a request it was to forward: why, as a failure of the gate's, so
+/// the sandbox never sees the proxy ask for a login.
+fn proxy_wants_login(state: &State, resp: &Response<Incoming>, target: &Target) -> Option<String> {
+    if resp.status() != StatusCode::PROXY_AUTHENTICATION_REQUIRED {
+        return None;
+    }
+    let policy = state.policy();
+    let proxy = policy.upstream_proxy.as_ref()?;
+    let schemes = resp
+        .headers()
+        .get_all(PROXY_AUTHENTICATE)
+        .iter()
+        .filter_map(|v| v.to_str().ok()?.split_whitespace().next())
+        .map(|s| s.trim_end_matches(',').to_string())
+        .collect();
+    let sent = proxy.username.is_some();
+    let e = shared::proxy::ProxyError::Login { schemes, sent };
+    Some(e.message(&proxy.authority(), &target.authority()))
 }
 
 /// `request` sent on `sender`, and once more on a new connection when a kept one closed as it
@@ -1165,6 +1244,7 @@ async fn send(
     pooled: u64,
     sender: &mut Sender,
     reused: bool,
+    went: &Went,
     request: Request<Body>,
     head: Duration,
 ) -> Result<Response<Incoming>, Stop> {
@@ -1179,7 +1259,7 @@ async fn send(
                 // Its server closed a kept connection as the request was handed to it, unsent:
                 // once more, on a new one.
                 Some(request) if reused => {
-                    ctx.redial(state, target, reach, pooled, sender)
+                    ctx.redial(state, target, reach, pooled, sender, went)
                         .await
                         .map_err(Unsent::Dial)?;
                     match sender {
@@ -1302,6 +1382,69 @@ fn join_cookies(headers: &mut HeaderMap) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever a client sends, no hop-by-hop header goes on (a proxy's login above all), in
+    /// any case or with `_` for `-`, nor one its `Connection` names; every other header stays.
+    /// The cases come from a seeded generator.
+    #[test]
+    fn no_hop_by_hop_header_goes_on_however_it_is_written() {
+        use crate::screen::props::Rng;
+        const NAMES: &[&str] = &[
+            "proxy-authorization",
+            "Proxy-Authorization",
+            "proxy_authorization",
+            "PROXY_AUTHENTICATE",
+            "proxy-connection",
+            "keep-alive",
+            "te",
+            "transfer_encoding",
+            "upgrade",
+            "authorization",
+            "x-api-key",
+            "x-trace",
+            "x_trace",
+            "cookie",
+        ];
+        let canon = |n: &str| n.to_ascii_lowercase().replace('_', "-");
+        let mut rng = Rng(0x686f_705f_6279);
+        for _ in 0..5000 {
+            let mut h = HeaderMap::new();
+            let sent: Vec<&str> = (0..1 + rng.below(6)).map(|_| *rng.pick(NAMES)).collect();
+            for n in &sent {
+                let name = http::HeaderName::from_bytes(n.as_bytes()).unwrap();
+                h.append(name, HeaderValue::from_static("v"));
+            }
+            let listed: Vec<&str> = (0..rng.below(3)).map(|_| *rng.pick(NAMES)).collect();
+            if !listed.is_empty() {
+                h.append(
+                    CONNECTION,
+                    HeaderValue::from_str(&listed.join(", ")).unwrap(),
+                );
+            }
+            let keep_upgrade = rng.below(2) == 0;
+            strip_hop_by_hop(&mut h, keep_upgrade);
+
+            let case = format!("sent {sent:?}, connection {listed:?}, upgrade {keep_upgrade}");
+            let gone: Vec<String> = HOP_BY_HOP
+                .iter()
+                .map(|n| n.to_string())
+                .chain(listed.iter().map(|n| canon(n)))
+                .collect();
+            for name in h.keys() {
+                let c = canon(name.as_str());
+                let upgrade = keep_upgrade && (c == "upgrade" || c == "connection");
+                assert!(!gone.contains(&c) || upgrade, "{name} went on: {case}");
+            }
+            for n in &sent {
+                if !gone.contains(&canon(n)) {
+                    assert!(
+                        h.contains_key(n.to_ascii_lowercase()),
+                        "{n} dropped: {case}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_clients_credentials_go_however_a_server_would_read_their_names() {

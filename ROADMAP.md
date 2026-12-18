@@ -55,7 +55,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   stop), then sidecars.
 - **Private networks between envs:** envs you put on one network reach each other's servers
   by name (an API in one, its client in another); `umpio status` names who reaches whom.
-- **Corporate networks:** egress through a company proxy.
+- **More company proxies:** HTTPS and SOCKS proxies, a failover list, and PAC files umpio
+  reads itself (px covers them today).
 - **Moving work:** `fork` of an env; seed from a git bundle and `umpio fetch` into
   `refs/remotes/umpio/<env>`.
 - **`umpio run` jobs:** a clean-checkout start, a CI recipe.

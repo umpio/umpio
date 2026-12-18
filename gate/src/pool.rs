@@ -14,7 +14,7 @@ use hyper::client::conn::{http1 as client1, http2 as client2};
 use crate::body::Body;
 use crate::handler::Target;
 use crate::state::lock;
-use crate::upstream::Reach;
+use crate::upstream::{Reach, Went};
 
 /// Connections of each protocol kept at once, oldest closed first: the descriptors they hold
 /// are kept back from the client connections' (`limits::Limits::fit`).
@@ -51,6 +51,8 @@ pub struct Kept<S> {
     pub reach: Reach,
     pub generation: u64,
     pub sender: S,
+    /// How it was dialed: a plain HTTP one to a company proxy takes requests in absolute form.
+    pub went: Went,
 }
 
 impl<S> Kept<S> {
@@ -220,6 +222,7 @@ mod tests {
             reach: PRIVATE,
             generation,
             sender,
+            went: Went::Direct,
         };
         pool.put_h1(kept(sender, old));
         assert!(pool.take_h1(&to("b.example", 443), PRIVATE, old).is_none());
@@ -260,6 +263,7 @@ mod tests {
             reach: PUBLIC,
             generation: g,
             sender,
+            went: Went::Direct,
         });
         assert!(pool.take_h1(&to("a.example", 443), PUBLIC, g).is_none());
     }

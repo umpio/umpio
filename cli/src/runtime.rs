@@ -865,6 +865,15 @@ impl Runtime {
     /// Pull `image` as a step: a first pull can take minutes on a slow network, and the
     /// spinner's line shows the runtime's latest.
     pub fn pull(&self, image: &str) -> Result<()> {
+        self.pull_through(image, crate::proxy::configured)
+    }
+
+    /// [`Runtime::pull`], with `proxy` the company proxy envs go through.
+    fn pull_through(
+        &self,
+        image: &str,
+        proxy: impl FnOnce() -> Option<shared::proxy::UpstreamProxy>,
+    ) -> Result<()> {
         // Apple's CLI pulls only through `image pull`, and unpacks every platform of an index
         // unless told which: containers run on arm64 there.
         let args: &[&str] = match self.flavor {
@@ -879,9 +888,22 @@ impl Runtime {
             ],
             _ => &["pull", image],
         };
+        // A podman of this machine's pulls in its own process, through the company proxy envs
+        // go through; umpio's VM was started with it (`machine::start`), and Docker and Apple
+        // pull through settings of their own.
+        let local = (self.flavor == Flavor::Podman && self.connection.is_none())
+            .then(proxy)
+            .flatten();
         let status = crate::progress::step(
             &format!("pulling {}", crate::text::short_digests(image)),
-            || crate::progress::tool(self, args, &|_| {}),
+            || match &local {
+                Some(route) => {
+                    let mut c = self.command();
+                    c.args(args).envs(crate::proxy::runtime_vars(route));
+                    crate::progress::host(c)
+                }
+                None => crate::progress::tool(self, args, &|_| {}),
+            },
         )?;
         if !status.success() {
             bail!("pulling {image} failed");
@@ -1354,9 +1376,7 @@ impl Runtime {
         for (h, ip) in &spec.add_hosts {
             a.extend(["--add-host".into(), format!("{h}:{ip}")]);
         }
-        for (k, v) in &spec.env {
-            a.extend(["-e".into(), format!("{k}={v}")]);
-        }
+        a.extend(env_args(&spec.env));
         for (volume, dst, ro) in &spec.mounts {
             let options: Vec<&str> = ro
                 .then_some("ro")
@@ -1742,6 +1762,36 @@ pub fn provision_args(container: &str) -> Vec<String> {
 /// `container run`'s arguments. Apple's CLI has no hostname, extra hosts, sysctls, security
 /// options, restart policy, log options, ID maps, OCI runtime or pinned addresses: those parts
 /// of the spec are left out (each container is a VM of its own, its kernel not the host's).
+/// The proxy variables a runtime puts in the containers it makes: Docker's client from its
+/// config's `proxies` (on `exec` too, where the container doesn't set one), podman from its own
+/// environment, which `podman machine` copies from this machine's into its VM.
+const RUNTIME_PROXY_VARS: [&str; 10] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "FTP_PROXY",
+    "ftp_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// `-e` for each of `env`, and for each proxy variable it doesn't set, empty: no container
+/// gets a proxy (or the login in its URL) but the one umpio gives it.
+fn env_args(env: &[(String, String)]) -> Vec<String> {
+    let unset = RUNTIME_PROXY_VARS
+        .iter()
+        .filter(|n| !env.iter().any(|(k, _)| k == *n))
+        .map(|n| format!("{n}="));
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .chain(unset)
+        .flat_map(|kv| ["-e".to_string(), kv])
+        .collect()
+}
+
 fn apple_run_args(spec: &RunSpec, create_only: bool) -> Vec<String> {
     let mut a: Vec<String> = vec![if create_only { "create" } else { "run" }.into()];
     if !create_only {
@@ -1754,9 +1804,7 @@ fn apple_run_args(spec: &RunSpec, create_only: bool) -> Vec<String> {
     for d in &spec.dns {
         a.extend(["--dns".into(), d.clone()]);
     }
-    for (k, v) in &spec.env {
-        a.extend(["-e".into(), format!("{k}={v}")]);
-    }
+    a.extend(env_args(&spec.env));
     for (volume, dst, ro) in &spec.mounts {
         a.extend([
             "--mount".into(),
@@ -2184,6 +2232,45 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_local_podman_pulls_through_the_company_proxy_and_one_in_a_vm_doesnt() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("podman");
+        let log = dir.path().join("env.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$HTTPS_PROXY\" \"$NO_PROXY\" >> '{}'\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let route = || {
+            Some(shared::proxy::UpstreamProxy {
+                host: "proxy.corp.example".into(),
+                port: 8080,
+                no_proxy: vec!["*.corp.example".into()],
+                username: Some("alice".into()),
+                ..Default::default()
+            })
+        };
+        let mut rt = Runtime {
+            bin: bin.display().to_string(),
+            ..rt(Flavor::Podman)
+        };
+        rt.pull_through("img", route).unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.starts_with("http://proxy.corp.example:8080 .corp.example,localhost,"),
+            "{logged}"
+        );
+        std::fs::remove_file(&log).unwrap();
+        rt.connection = Some("umpio".into());
+        rt.pull_through("img", route).unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(!logged.contains("proxy.corp.example"), "{logged}");
+    }
+
     #[test]
     fn the_older_helpers_fix_says_where_it_restarts_the_env() {
         let fix = "env `web` has an older umpio's helper: `umpio up -e web` updates it";
@@ -2385,6 +2472,38 @@ mod tests {
             cap_drop_all: true,
             cap_add: vec!["NET_ADMIN".into()],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn no_container_gets_a_proxy_of_the_runtimes() {
+        let s = RunSpec {
+            env: vec![
+                ("HTTPS_PROXY".into(), "http://gate:3128".into()),
+                ("TERM".into(), "xterm".into()),
+            ],
+            ..spec()
+        };
+        for flavor in [Flavor::Podman, Flavor::Docker, Flavor::Apple] {
+            let a = rt(flavor).run_args(&s, false);
+            let set: Vec<&str> = a
+                .windows(2)
+                .filter(|w| w[0] == "-e")
+                .map(|w| w[1].as_str())
+                .collect();
+            for n in RUNTIME_PROXY_VARS {
+                let named: Vec<&&str> = set
+                    .iter()
+                    .filter(|kv| kv.split_once('=').is_some_and(|(k, _)| k == n))
+                    .collect();
+                let want = if n == "HTTPS_PROXY" {
+                    "HTTPS_PROXY=http://gate:3128".to_string()
+                } else {
+                    format!("{n}=")
+                };
+                assert_eq!(named, [&want.as_str()], "{flavor:?} {n}");
+            }
+            assert!(set.contains(&"TERM=xterm"), "{flavor:?}");
         }
     }
 

@@ -7,10 +7,16 @@ release may break.
 
 ## [Unreleased]
 
-### Changed
+## [0.9.3] - 2026-12-18
 
-- `umpio init --repo` in a folder that is a git repository asks whether the repos go side by
-  side or inside it, instead of stopping with a command for each.
+### Added
+
+- Where only the company's HTTP proxy leads out, envs go through it: `umpio setup` finds the
+  proxy this machine uses and an inspecting proxy's CA, `umpio proxy` sets it and a Basic
+  login, and an organization baseline can set the proxy and its CA for every env
+  ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
+- On a terminal, `umpio init --repo` in a folder that is a git repository asks whether the
+  repos go side by side or inside it.
 
 ### Fixed
 
@@ -22,7 +28,14 @@ release may break.
 - Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
   `container already exists`: they now wait for the first to start it.
 - Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
-  502 `DNS lookup … failed: Try again`: the gate now uses the IPv4 answer.
+  502 `DNS lookup … failed: Try again`, and the vault minted no tokens: both now use the IPv4
+  answer.
+
+### Security
+
+- The proxy a runtime was set to use (Docker's `proxies` in its client config, or the proxy
+  variables podman's VM copies from this machine) reached every env's environment, a login in
+  its URL included: no container gets one now but the gate's.
 
 ## [0.9.2] - 2026-12-10
 
@@ -999,7 +1012,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/umpio/umpio/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/umpio/umpio/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0

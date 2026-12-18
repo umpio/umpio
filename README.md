@@ -50,6 +50,8 @@ the sandbox can write only where you say ([how it works](docs/how-it-works.md)).
   ([commands](docs/commands.md)).
 - Hosts on your network or VPN work too, and so do internal CAs
   ([CAs](docs/configuration.md#cas)).
+- Behind a company's HTTP proxy, envs reach the internet through it, with your login
+  ([guide](docs/guides/company-proxy.md)).
 - The gate refuses pushes to protected branches and tags, and a change to CI goes out from
   your machine instead ([guide](docs/guides/workflow-push.md)).
 
@@ -104,8 +106,8 @@ Because the sandbox is the boundary, they can work with their permission prompts
 
 - A repository's `umpio.toml` names its presets, tools and needs, which apply once each
   developer has reviewed them ([projects](docs/projects.md)).
-- An organization baseline sets limits that no env can loosen
-  ([baseline](docs/configuration.md#organization-baseline)).
+- An organization baseline sets limits that no env can loosen, and can set the company proxy
+  and CAs for every env ([baseline](docs/configuration.md#organization-baseline)).
 - A whole env moves to another machine as a single file ([guide](docs/guides/moving-envs.md)).
 
 ## Install

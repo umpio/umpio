@@ -55,6 +55,8 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
             env,
             token_sha256,
             bindings,
+            proxy,
+            cas,
         } => {
             if !http::valid_env(env) {
                 return CtlResponse::err("env names are 1-64 chars of a-z, 0-9 and '-'");
@@ -66,7 +68,11 @@ fn dispatch(vault: &Arc<Vault>, channels: &Channels, mut op: VaultCtl) -> CtlRes
                 return CtlResponse::err("token_sha256 must be 32 bytes");
             };
             let names: Vec<String> = bindings.keys().cloned().collect();
-            vault.bind(env, hash, std::mem::take(bindings));
+            let upstream = crate::upstream::Upstream {
+                cas: std::mem::take(cas),
+                proxy: proxy.take(),
+            };
+            vault.bind_with(env, hash, std::mem::take(bindings), upstream);
             if let Channels::PerEnv(sockets) = channels
                 && let Err(e) = sockets.open(vault, env)
             {
@@ -123,6 +129,8 @@ mod tests {
                     env: env.into(),
                     token_sha256,
                     bindings: BTreeMap::new(),
+                    proxy: None,
+                    cas: BTreeMap::new(),
                 },
             )
             .ok
