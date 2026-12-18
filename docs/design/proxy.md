@@ -1,8 +1,7 @@
 # Egress through a company proxy
 
 A design note: what was decided and checked on 2026-12-18, and what is still open. Steps 1
-to 4 of [the first release](#the-first-release) are built on this branch, all but the
-measurement of the gate's throughput through `hostdial` on Apple.
+to 4 of [the first release](#the-first-release) are built on this branch.
 The marks say where a claim comes from: [V] read in this repo, [W] from the web, [I]
 inferred and still to check.
 
@@ -121,7 +120,10 @@ UI and the sandbox show alike, and setup says once which of B and C the machine 
   interface [V CLAUDE.md], so the gate dials such a proxy through `hostdial`, as it dials
   `allow_private` addresses. The vault's VM publishes a dial socket of its own for its mints
   [V `vault/src/main.rs`, `cli/src/env.rs` `start_vault`]. That carries all of the env's
-  egress over the watcher's links, so its throughput needs measuring against a direct dial.
+  egress over the watcher's links, which are no bottleneck: on an M4 Pro with Apple's
+  `container` 1.7.1 (December 18, 2026, three alternating rounds of 200 MB from Cloudflare),
+  the gate got 104 to 118 MB/s through them and 49 to 87 MB/s through the VM's NAT, and curl
+  on the Mac 79 to 105 MB/s.
 
 ## Testing
 

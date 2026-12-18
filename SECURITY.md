@@ -83,6 +83,19 @@ credentialed ones too. A `umpio.toml` can only ask for a CA (`[needs.ca]`), and 
 request can't ask for one at all. The dev container trusts them all, for what reaches it
 uninspected.
 
+### A company proxy
+
+A company proxy sees the host and port of each connection the gate sends through it. A proxy
+that inspects TLS, once envs trust its CA, sees everything the gate sends, the tokens it adds
+included. The gate applies the policy before it asks the proxy, so a denied request never
+reaches it, and a request the proxy refuses fails instead of going direct. The proxy resolves
+the names the gate asks for, so the gate's check of private addresses covers only the answers
+it gets itself, unless `by_address` is set
+([configuration](docs/configuration.md#company-proxy)). The vault holds the proxy's password,
+and the gate sends it only to the proxy, in the clear over its `http://` connection, as every
+client of that proxy does. Only `config.toml` and the organization baseline name a proxy, and no
+container gets the proxy a runtime was set to use.
+
 ### Open egress
 
 `umpio egress open` lets out HTTP(S) to any host and port that no rule allows, as a rule named

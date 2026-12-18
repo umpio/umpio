@@ -62,6 +62,10 @@ days before its two years end. The gate takes `host.docker.internal`, the sandbo
 your machine, from the runtime (podman's and Docker's hosts files, Apple's gateway) and never
 from DNS.
 
+Behind a company proxy, the gate and the vault dial through it, with a tunnel (`CONNECT`) for
+HTTPS and other TCP and the absolute form for plain HTTP. Your machine, private addresses and
+what `no_proxy` names go direct ([company proxy](configuration.md#company-proxy)).
+
 Each install has one vault, which holds the secrets in memory after umpio pipes them in over
 `exec` stdin. With podman and Docker, each gate mounts only its env's folder of the vault's
 socket volume and asks the vault over the socket in that folder.
@@ -134,7 +138,8 @@ over published sockets to the gate. The gate is 169.254.1.1 and the dev containe
 The gate is alone on the env's NAT network, which is in 10.212.0.0/16 (the vault's network is
 10.212.0.0/24). The gate reaches the vault through a socket that the watcher joins to the
 vault's. macOS's NAT never sends a VM's traffic onto a VPN, so connections under a
-private-access rule go to the watcher and leave from the Mac, following its VPN.
+private-access rule go to the watcher and leave from the Mac, following its VPN. So do the
+gate's and the vault's connections to a company proxy on a private address.
 
 ## Limits
 
