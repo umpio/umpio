@@ -12,7 +12,7 @@ release may break.
 - Where only the company's HTTP proxy leads out, `umpio proxy set <url>` sends every env
   through it, with `no_proxy` and a Basic login (`umpio proxy login`); an organization
   baseline can set the proxy and CAs for every env
-  ([configuration](https://github.com/umpio/umpio/blob/main/docs/configuration.md#company-proxy)).
+  ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
 
 ### Changed
 

@@ -1,7 +1,7 @@
 # Egress through a company proxy
 
 A design note: what was decided and checked on 2026-12-18, and what is still open. Steps 1
-and 2 of [the first release](#the-first-release) are built on this branch; the rest isn't.
+to 3 of [the first release](#the-first-release) are built on this branch; step 4 isn't.
 The marks say where a claim comes from: [V] read in this repo, [W] from the web, [I]
 inferred and still to check.
 

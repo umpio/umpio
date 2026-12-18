@@ -402,7 +402,8 @@ every name must then resolve here.
 
 The login's password is a secret ref, which the vault holds like any credential and the gate
 sends only to the proxy. A proxy that asks for NTLM or Kerberos, or a PAC file that picks the
-proxy, takes a helper on this machine that speaks them, such as px, as the proxy. A proxy that
+proxy, takes a helper on this machine that speaks them, such as px, as the proxy
+([guide](guides/company-proxy.md)). A proxy that
 inspects TLS signs every site with a CA of its own, which `cas` trusts for every host. An env's
 file and a `umpio.toml` never name a proxy.
 
