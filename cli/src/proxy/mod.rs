@@ -284,6 +284,56 @@ fn pac_line(pac: &str) -> String {
     )
 }
 
+/// The company proxy envs go through, as config.toml and the baseline set it now; `None`
+/// where there is none or a file doesn't load.
+pub fn configured() -> Option<UpstreamProxy> {
+    let global = config::load_global(&Paths::get().ok()?).ok()?;
+    let baseline = crate::baseline::load().ok()?;
+    crate::compile::proxy_route(
+        baseline.proxy.as_ref(),
+        global.proxy.as_ref(),
+        &mut Vec::new(),
+    )
+    .ok()
+    .flatten()
+}
+
+/// The proxy variables of a runtime's own downloads (umpio's VM's image pulls, a local
+/// podman's): the proxy without its login, which only the gate sends, and what goes direct,
+/// as curl and Go read them. A helper on this machine is `localhost`, which `podman machine`
+/// turns into this machine's name in its VM.
+pub fn runtime_vars(route: &UpstreamProxy) -> Vec<(&'static str, String)> {
+    let host = if route.host == shared::THIS_MACHINE {
+        "localhost"
+    } else {
+        &route.host
+    };
+    let url = format!("http://{}", shared::proxy::authority(host, route.port));
+    let mut direct: Vec<String> = Vec::new();
+    for e in route
+        .no_proxy
+        .iter()
+        .map(|e| {
+            e.strip_prefix("*.")
+                .map_or_else(|| e.clone(), |d| format!(".{d}"))
+        })
+        .chain(["localhost", "127.0.0.1", "::1"].map(String::from))
+    {
+        if !direct.contains(&e) {
+            direct.push(e);
+        }
+    }
+    let direct = direct.join(",");
+    vec![
+        ("HTTP_PROXY", url.clone()),
+        ("HTTPS_PROXY", url.clone()),
+        ("http_proxy", url.clone()),
+        ("https_proxy", url),
+        ("NO_PROXY", direct.clone()),
+        ("no_proxy", direct),
+    ]
+}
+
 /// `host:port` of a proxy URL, or the URL where it is none.
 fn authority_of(url: &str) -> String {
     parse_url(url).map_or_else(|_| display(url), |(h, p)| shared::proxy::authority(&h, p))
@@ -665,6 +715,32 @@ mod tests {
             no_proxy: no_proxy.iter().map(|e| e.to_string()).collect(),
             had_login: false,
         }
+    }
+
+    #[test]
+    fn a_runtimes_downloads_get_the_proxy_without_its_login() {
+        let route = UpstreamProxy {
+            host: shared::THIS_MACHINE.into(),
+            port: 3128,
+            no_proxy: vec!["*.corp.example".into(), "10.0.0.0/8".into()],
+            username: Some("jdoe".into()),
+            ..Default::default()
+        };
+        let vars = runtime_vars(&route);
+        let get = |k: &str| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("https_proxy"), Some("http://localhost:3128"));
+        assert_eq!(get("HTTP_PROXY"), Some("http://localhost:3128"));
+        assert_eq!(
+            get("NO_PROXY"),
+            Some(".corp.example,10.0.0.0/8,localhost,127.0.0.1,::1")
+        );
+        assert!(!vars.iter().any(|(_, v)| v.contains("jdoe")));
+        let v6 = UpstreamProxy {
+            host: "fd00::1".into(),
+            port: 8080,
+            ..Default::default()
+        };
+        assert_eq!(runtime_vars(&v6)[0].1, "http://[fd00::1]:8080");
     }
 
     #[test]

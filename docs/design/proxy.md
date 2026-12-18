@@ -49,9 +49,14 @@ request fails, and so do the vault's token mints [V `gate/src/upstream.rs`,
 - **A refusal says whose it was.** A proxy's 403 or 407 reaches the sandbox as the company
   proxy's refusal, without the `sandbox request` hint, since no rule of umpio's would help.
   An allowed request's event says whether it went through the proxy or direct.
-- **Image pulls stay the runtime's.** The runtime pulls umpio's images with proxy settings of
-  its own, so umpio checks that a pull works (setup, doctor) and the guide says how each
-  runtime is set ([The runtimes](#the-runtimes)).
+- **Image pulls go through the proxy where umpio starts the puller.** `podman machine start`
+  copies the proxy variables of its own process into the VM, and removes them when there are
+  none [V podman `pkg/machine/proxyenv`], so umpio starts its VM, and runs a local podman's
+  pulls, with the company proxy (never its login) as those variables. Docker's daemon and
+  Apple's image service pull with settings of their own, which the guide covers. No
+  container gets a runtime's proxy variables: Docker's client sets its config's `proxies` in
+  every container, on `exec` too, and podman passes its own [V, run on Colima], so umpio sets
+  all ten in each container it makes, the dev container's to the gate.
 
 ## Every way out
 

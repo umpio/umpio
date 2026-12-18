@@ -30,6 +30,10 @@ pub fn name() -> &'static str {
 
 /// gVisor release installed into the machine; bump deliberately (it is in the trusted base).
 pub const GVISOR_RELEASE: &str = "20261019.0";
+
+/// Where `podman machine start` writes the proxy variables it copies into the VM, for login
+/// shells.
+const PROXY_ENV: &str = "/etc/profile.d/default-env.sh";
 /// Where the release is unpacked inside the machine; `runsc` looks for its helpers beside it.
 pub const GVISOR_DIR: &str = "/usr/local/lib/gvisor";
 
@@ -457,9 +461,21 @@ fn run(c: Command, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// `podman machine` with the company proxy envs go through, if any, as its proxy variables:
+/// it downloads the VM's image through them and, as the VM starts, copies them into it for its
+/// pulls (and removes what an earlier start copied when there are none). Without a company
+/// proxy, the variables umpio was started with stay as they are.
+fn machine_command(bin: &str) -> Command {
+    let mut c = Command::new(bin);
+    if let Some(route) = crate::proxy::configured() {
+        c.envs(crate::proxy::runtime_vars(&route));
+    }
+    c
+}
+
 /// Create the machine with no host folders mounted.
 pub fn create(bin: &str, cpus: u32, memory_mib: u64) -> Result<()> {
-    let mut c = Command::new(bin);
+    let mut c = machine_command(bin);
     c.args(["machine", "init", NAME, "--volume", ""]).args([
         "--cpus",
         &cpus.to_string(),
@@ -508,7 +524,7 @@ pub fn start(bin: &str, yes: bool) -> Result<()> {
             run(c, "podman machine stop")
         })?;
     }
-    let mut c = Command::new(bin);
+    let mut c = machine_command(bin);
     c.args(["machine", "start", name()]);
     crate::progress::step("starting umpio's VM", || run(c, "podman machine start"))
 }
@@ -692,7 +708,7 @@ pub fn seal_wsl(bin: &str) -> Result<()> {
                 }
                 std::thread::sleep(Duration::from_secs(1));
             }
-            let mut c = Command::new(bin);
+            let mut c = machine_command(bin);
             c.args(["machine", "start", name()]);
             run(c, "podman machine start")
         },
@@ -726,7 +742,9 @@ pub fn prepare(bin: &str) -> Result<()> {
             ssh(
                 bin,
                 &format!(
-                    "set -e; d=$(mktemp -d); cd \"$d\"; \
+                    // The proxy variables the VM's start copied in, if any.
+                    "if [ -r {PROXY_ENV} ]; then . {PROXY_ENV}; fi; \
+                     set -e; d=$(mktemp -d); cd \"$d\"; \
                      u=https://storage.googleapis.com/gvisor/releases/release/{GVISOR_RELEASE}/$(uname -m); \
                      curl -fsSLO \"$u/gvisor.tar.bz2\"; curl -fsSLO \"$u/gvisor.tar.bz2.sha512\"; \
                      sha512sum -c gvisor.tar.bz2.sha512 >/dev/null; \

@@ -879,9 +879,22 @@ impl Runtime {
             ],
             _ => &["pull", image],
         };
+        // A podman of this machine's pulls in its own process, through the company proxy envs
+        // go through; umpio's VM was started with it (`machine::start`), and Docker and Apple
+        // pull through settings of their own.
+        let local = (self.flavor == Flavor::Podman && self.connection.is_none())
+            .then(crate::proxy::configured)
+            .flatten();
         let status = crate::progress::step(
             &format!("pulling {}", crate::text::short_digests(image)),
-            || crate::progress::tool(self, args, &|_| {}),
+            || match &local {
+                Some(route) => {
+                    let mut c = self.command();
+                    c.args(args).envs(crate::proxy::runtime_vars(route));
+                    crate::progress::host(c)
+                }
+                None => crate::progress::tool(self, args, &|_| {}),
+            },
         )?;
         if !status.success() {
             bail!("pulling {image} failed");
