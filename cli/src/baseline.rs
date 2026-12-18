@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use shared::policy::{Mode, Rule};
 
-use crate::config::Isolation;
+use crate::config::{Isolation, Proxy};
 use crate::runtime::Flavor;
 
 /// What the baseline holds. With no file it holds nothing.
@@ -29,6 +29,14 @@ pub struct Baseline {
     /// `true`: every env on gVisor; Apple's `container`, a VM per container, counts.
     #[serde(default)]
     pub gvisor: bool,
+    /// The company proxy every env goes through, which config.toml's `[proxy]` only adds to
+    /// (`compile/proxy.rs`); it holds no login, a person's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+    /// CA files of this machine the gate and every env trust for every host, before
+    /// config.toml's `cas`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cas: Vec<String>,
     /// The file it was read from; `None` without one.
     #[serde(default, skip_deserializing)]
     pub path: Option<PathBuf>,
@@ -45,6 +53,8 @@ impl Default for Baseline {
             any_host: true,
             tunnels: true,
             gvisor: false,
+            proxy: None,
+            cas: Vec::new(),
             path: None,
         }
     }
@@ -79,7 +89,11 @@ fn load_from(path: &Path) -> Result<Baseline> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Baseline::default()),
         Err(e) => return Err(broken(path, &e.to_string())),
     };
-    read(path, &text).map_err(|why| broken(path, &why))
+    let b = read(path, &text).map_err(|why| broken(path, &why))?;
+    for file in &b.cas {
+        crate::compile::ca_file("cas", file).map_err(|e| broken(path, &format!("{e:#}")))?;
+    }
+    Ok(b)
 }
 
 /// The error of a baseline that doesn't load: every command it binds fails with it.
@@ -112,10 +126,39 @@ fn read(path: &Path, text: &str) -> std::result::Result<Baseline, String> {
     // Refuses a newer format, whose keys this version would misread; none changed since.
     crate::format::upgrade(path, text).map_err(|e| e.to_string())?;
     let b: Baseline = toml::from_str(text).map_err(at)?;
+    if let Some(p) = &b.proxy {
+        check_proxy(p)?;
+    }
+    if let Some(f) = b.cas.iter().find(|f| !Path::new(f).is_absolute()) {
+        return Err(format!(
+            "cas: `{f}` is a path from a folder; a CA file of this machine's is named whole"
+        ));
+    }
     Ok(Baseline {
         path: Some(path.to_path_buf()),
         ..b
     })
+}
+
+/// Why the baseline's `[proxy]` can't be used, if it can't: `compile` reads it again.
+fn check_proxy(p: &Proxy) -> std::result::Result<(), String> {
+    use shared::proxy::{parse_pattern, parse_url};
+    if p.login.is_some() {
+        return Err("[proxy] login: a login is a person's, in config.toml's [proxy]".into());
+    }
+    let Some(url) = &p.url else {
+        return Err("[proxy] names no url".into());
+    };
+    parse_url(url).map_err(|e| format!("[proxy] url: {e}"))?;
+    for (key, list) in [
+        ("no_proxy", &p.no_proxy),
+        ("private_via_proxy", &p.private_via_proxy),
+    ] {
+        for e in list {
+            parse_pattern(e).map_err(|e| format!("[proxy] {key}: {e}"))?;
+        }
+    }
+    Ok(())
 }
 
 impl Baseline {
@@ -179,10 +222,22 @@ impl Baseline {
 
     /// What it holds, for `status` and `doctor`.
     pub fn describe(&self) -> String {
-        let held: Vec<&str> = [
-            (!self.any_host).then_some("no rule for every host or open egress"),
-            (!self.tunnels).then_some("no uninspected tunnel or git over SSH"),
-            self.gvisor.then_some("every env on gVisor"),
+        let proxy = (self.proxy.as_ref())
+            .and_then(|p| shared::proxy::parse_url(p.url.as_deref()?).ok())
+            .map(|(host, port)| {
+                let at = shared::proxy::authority(&host, port);
+                format!("every env through the company proxy {at}")
+            });
+        let cas = (!self.cas.is_empty()).then(|| {
+            let files: Vec<String> = self.cas.iter().map(|f| crate::text::display(f)).collect();
+            format!("the CAs in {} for every host", files.join(", "))
+        });
+        let held: Vec<String> = [
+            (!self.any_host).then(|| "no rule for every host or open egress".to_string()),
+            (!self.tunnels).then(|| "no uninspected tunnel or git over SSH".to_string()),
+            self.gvisor.then(|| "every env on gVisor".to_string()),
+            proxy,
+            cas,
         ]
         .into_iter()
         .flatten()
@@ -295,6 +350,63 @@ mod tests {
             Baseline::default()
                 .refuses_start(Flavor::Docker, false)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn a_proxy_it_cant_use_or_a_login_doesnt_load() {
+        for (text, why) in [
+            (
+                "[proxy]\nurl = \"http://p:8080\"\nlogin = { username = \"a\", password = \"env:P\" }\n",
+                "[proxy] login: a login is a person's",
+            ),
+            (
+                "[proxy]\nno_proxy = [\"*.corp.example\"]\n",
+                "[proxy] names no url",
+            ),
+            ("[proxy]\nurl = \"https://p:8443\"\n", "[proxy] url:"),
+            (
+                "[proxy]\nurl = \"http://p:8080\"\nprivate_via_proxy = [\".dmz\"]\n",
+                "[proxy] private_via_proxy:",
+            ),
+            (
+                "cas = [\"corp.pem\"]\n",
+                "cas: `corp.pem` is a path from a folder",
+            ),
+        ] {
+            let e = parse(text).unwrap_err().to_string();
+            assert!(e.contains(why), "{why}: {e}");
+        }
+    }
+
+    #[test]
+    fn its_cas_load_only_as_certificates_and_it_names_them_and_the_proxy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("baseline.toml");
+        let ca = dir.path().join("corp.pem");
+        let text = format!(
+            "cas = ['{}']\n[proxy]\nurl = \"http://Proxy.Corp.Example:8080\"\n",
+            ca.display()
+        );
+        std::fs::write(&path, &text).unwrap();
+        let e = load_from(&path).unwrap_err().to_string();
+        assert!(
+            e.contains("read its CA") && e.contains("`umpio doctor`"),
+            "{e}"
+        );
+        std::fs::write(&ca, "not a certificate\n").unwrap();
+        let e = load_from(&path).unwrap_err().to_string();
+        assert!(e.contains("holds no PEM certificate"), "{e}");
+
+        std::fs::write(&ca, crate::trust::tests::ca_pem("Corp Root")).unwrap();
+        let b = load_from(&path).unwrap();
+        assert_eq!(
+            b.describe(),
+            format!(
+                "every env through the company proxy proxy.corp.example:8080, the CAs in {} for \
+                 every host",
+                ca.display()
+            )
         );
     }
 

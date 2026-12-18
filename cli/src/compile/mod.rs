@@ -32,7 +32,8 @@ use crate::config::{EnvConfig, extend_unique};
 
 use azure_devops::compile_azure;
 use azure_identity::compile_azure_identity;
-use cas::{ca_file, compile_cas};
+pub(crate) use cas::ca_file;
+use cas::compile_cas;
 use git::compile_git;
 use github::compile_github;
 use providers::{compile_custom, compile_provider};
@@ -464,7 +465,12 @@ pub fn compile(
     check_server_tokens(&b.injections)?;
     check_custom_credentials(&b.injections)?;
     let trusted_cas = compile_cas(cfg, &b.injections, &mut upstream_cas)?;
-    let upstream_proxy = compile_proxy(&mut b, cfg.proxy.as_ref())?;
+    let upstream_proxy = compile_proxy(
+        &mut b,
+        cfg.baseline.proxy.as_ref(),
+        cfg.proxy.as_ref(),
+        &mut left_out,
+    )?;
     let grants = grants(env, cfg, &b.injections, &b.origins);
     let policy = Policy {
         env: env.to_string(),

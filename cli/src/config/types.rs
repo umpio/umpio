@@ -102,22 +102,25 @@ pub struct GlobalConfig {
     pub library: BTreeMap<String, Library>,
 }
 
-/// `[proxy]` in config.toml: the company proxy every target goes through but those that go
-/// direct (`shared::proxy`, `compile/proxy.rs`).
+/// `[proxy]` in config.toml and in the organization baseline: the company proxy every target
+/// goes through but those that go direct (`shared::proxy`, `compile/proxy.rs`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Proxy {
-    /// `http://<host>:<port>`; `localhost` is a helper on this machine.
-    pub url: String,
+    /// `http://<host>:<port>`; `localhost` is a helper on this machine. config.toml may name
+    /// none under the baseline's proxy, keeping only what it adds to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// Targets that go direct: hosts, `*.` patterns, addresses and CIDRs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub no_proxy: Vec<String>,
     /// Private targets (a rule with private access allows them) that go through the proxy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub private_via_proxy: Vec<String>,
-    /// CONNECT to the address the gate vetted, never the name.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub by_address: bool,
+    /// CONNECT to the address the gate vetted, never the name. `Some(false)` under a baseline
+    /// that turns it on is left out, with its line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_address: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<ProxyLogin>,
 }

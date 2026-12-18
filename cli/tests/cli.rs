@@ -2602,3 +2602,52 @@ fn a_company_proxy_is_config_tomls_and_one_it_cant_use_is_refused_naming_the_fix
         out.stderr
     );
 }
+
+#[test]
+fn the_baselines_proxy_wins_and_status_says_what_of_config_tomls_is_left_out() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(
+        &global,
+        format!(
+            "{text}\n[proxy]\nurl = \"http://localhost:3128\"\nno_proxy = [\"*.lab.example\"]\n"
+        ),
+    )
+    .unwrap();
+    let baseline = h.dir.path().join("umpio/baseline.toml");
+    std::fs::write(
+        &baseline,
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\nno_proxy = [\"*.corp.example\"]\n",
+    )
+    .unwrap();
+
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    for says in [
+        &format!(
+            "baseline {}: every env through the company proxy proxy.corp.example:8080",
+            baseline.display()
+        ),
+        "config.toml's [proxy] url `http://localhost:3128` is left out",
+        "config.toml's [proxy] no_proxy `*.lab.example` is left out",
+        "`umpio proxy off` removes it",
+    ] {
+        assert!(status.contains(says), "{says}: {status}");
+    }
+
+    // A login is a person's: a baseline holding one doesn't load, and says where to look.
+    std::fs::write(
+        &baseline,
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\n\
+         login = { username = \"svc\", password = \"env:PW\" }\n",
+    )
+    .unwrap();
+    let out = h.run(&["status", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    let said = flat(&out.stderr);
+    assert!(
+        said.contains("[proxy] login: a login is a person's"),
+        "{said}"
+    );
+}
