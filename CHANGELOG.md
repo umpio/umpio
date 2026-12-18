@@ -7,17 +7,16 @@ release may break.
 
 ## [Unreleased]
 
+## [0.9.3] - 2026-12-18
+
 ### Added
 
 - Where only the company's HTTP proxy leads out, envs go through it: `umpio setup` finds the
   proxy this machine uses and an inspecting proxy's CA, `umpio proxy` sets it and a Basic
   login, and an organization baseline can set the proxy and its CA for every env
   ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
-
-### Changed
-
-- `umpio init --repo` in a folder that is a git repository asks whether the repos go side by
-  side or inside it, instead of stopping with a command for each.
+- On a terminal, `umpio init --repo` in a folder that is a git repository asks whether the
+  repos go side by side or inside it.
 
 ### Fixed
 
@@ -1013,7 +1012,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/umpio/umpio/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/umpio/umpio/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0
