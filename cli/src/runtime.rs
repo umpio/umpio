@@ -1354,9 +1354,7 @@ impl Runtime {
         for (h, ip) in &spec.add_hosts {
             a.extend(["--add-host".into(), format!("{h}:{ip}")]);
         }
-        for (k, v) in &spec.env {
-            a.extend(["-e".into(), format!("{k}={v}")]);
-        }
+        a.extend(env_args(&spec.env));
         for (volume, dst, ro) in &spec.mounts {
             let options: Vec<&str> = ro
                 .then_some("ro")
@@ -1742,6 +1740,36 @@ pub fn provision_args(container: &str) -> Vec<String> {
 /// `container run`'s arguments. Apple's CLI has no hostname, extra hosts, sysctls, security
 /// options, restart policy, log options, ID maps, OCI runtime or pinned addresses: those parts
 /// of the spec are left out (each container is a VM of its own, its kernel not the host's).
+/// The proxy variables a runtime puts in the containers it makes: Docker's client from its
+/// config's `proxies` (on `exec` too, where the container doesn't set one), podman from its own
+/// environment, which `podman machine` copies from this machine's into its VM.
+const RUNTIME_PROXY_VARS: [&str; 10] = [
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "FTP_PROXY",
+    "ftp_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// `-e` for each of `env`, and for each proxy variable it doesn't set, empty: no container
+/// gets a proxy (or the login in its URL) but the one umpio gives it.
+fn env_args(env: &[(String, String)]) -> Vec<String> {
+    let unset = RUNTIME_PROXY_VARS
+        .iter()
+        .filter(|n| !env.iter().any(|(k, _)| k == *n))
+        .map(|n| format!("{n}="));
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .chain(unset)
+        .flat_map(|kv| ["-e".to_string(), kv])
+        .collect()
+}
+
 fn apple_run_args(spec: &RunSpec, create_only: bool) -> Vec<String> {
     let mut a: Vec<String> = vec![if create_only { "create" } else { "run" }.into()];
     if !create_only {
@@ -1754,9 +1782,7 @@ fn apple_run_args(spec: &RunSpec, create_only: bool) -> Vec<String> {
     for d in &spec.dns {
         a.extend(["--dns".into(), d.clone()]);
     }
-    for (k, v) in &spec.env {
-        a.extend(["-e".into(), format!("{k}={v}")]);
-    }
+    a.extend(env_args(&spec.env));
     for (volume, dst, ro) in &spec.mounts {
         a.extend([
             "--mount".into(),
@@ -2385,6 +2411,38 @@ mod tests {
             cap_drop_all: true,
             cap_add: vec!["NET_ADMIN".into()],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn no_container_gets_a_proxy_of_the_runtimes() {
+        let s = RunSpec {
+            env: vec![
+                ("HTTPS_PROXY".into(), "http://gate:3128".into()),
+                ("TERM".into(), "xterm".into()),
+            ],
+            ..spec()
+        };
+        for flavor in [Flavor::Podman, Flavor::Docker, Flavor::Apple] {
+            let a = rt(flavor).run_args(&s, false);
+            let set: Vec<&str> = a
+                .windows(2)
+                .filter(|w| w[0] == "-e")
+                .map(|w| w[1].as_str())
+                .collect();
+            for n in RUNTIME_PROXY_VARS {
+                let named: Vec<&&str> = set
+                    .iter()
+                    .filter(|kv| kv.split_once('=').is_some_and(|(k, _)| k == n))
+                    .collect();
+                let want = if n == "HTTPS_PROXY" {
+                    "HTTPS_PROXY=http://gate:3128".to_string()
+                } else {
+                    format!("{n}=")
+                };
+                assert_eq!(named, [&want.as_str()], "{flavor:?} {n}");
+            }
+            assert!(set.contains(&"TERM=xterm"), "{flavor:?}");
         }
     }
 

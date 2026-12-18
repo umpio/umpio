@@ -31,6 +31,12 @@ release may break.
 - Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
   502 `DNS lookup … failed: Try again`: the gate now uses the IPv4 answer.
 
+### Security
+
+- The proxy a runtime was set to use (Docker's `proxies` in its client config, or the proxy
+  variables podman's VM copies from this machine) reached every env's environment, a login in
+  its URL included: no container gets one now but the gate's.
+
 ## [0.9.2] - 2026-12-10
 
 ### Added
