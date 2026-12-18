@@ -2774,7 +2774,11 @@ fn doctor_says_when_this_machines_proxy_isnt_the_one_envs_use() {
         said.contains("proxy: proxy.corp.example:8080 (config.toml)"),
         "{said}"
     );
-    assert!(!said.contains("this machine's"), "{said}");
+    // Linux's gVisor line says "this machine's kernel".
+    assert!(
+        !said.contains("this machine's traffic") && !said.contains("this machine's own"),
+        "{said}"
+    );
     h.ok(&["proxy", "set", "http://localhost:3128"]);
     let said = doctor(&vars);
     assert!(

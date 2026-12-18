@@ -854,7 +854,13 @@ mod tests {
         };
         let c = super::machine_command_through("podman", Some(&route));
         let env: Vec<_> = c.get_envs().collect();
-        for var in ["HTTP_PROXY", "HTTPS_PROXY", "https_proxy"] {
+        // Windows' variable names ignore case: `https_proxy` is `HTTPS_PROXY` there.
+        let vars: &[&str] = if cfg!(windows) {
+            &["HTTP_PROXY", "HTTPS_PROXY"]
+        } else {
+            &["HTTP_PROXY", "HTTPS_PROXY", "https_proxy"]
+        };
+        for var in vars {
             assert!(
                 env.contains(&(OsStr::new(var), Some(OsStr::new("http://localhost:3128")))),
                 "{var}: {env:?}"
