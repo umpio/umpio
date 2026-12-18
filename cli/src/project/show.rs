@@ -345,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn a_projects_wildcard_behind_a_proxy_that_resolves_names_says_so() {
+        let mut policy = shared::policy::Policy {
+            upstream_proxy: Some(shared::proxy::UpstreamProxy {
+                host: "proxy.corp.example".into(),
+                port: 8080,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let old = parse("[[allow]]\nhost = \"docs.rs\"").unwrap();
+        let new = parse(
+            "[[allow]]\nhost = \"docs.rs\"\n[[allow]]\nhost = \"*.example.app\"\n\
+             [[allow]]\nhost = \"api.example.app\"",
+        )
+        .unwrap();
+        let said = credentials_reached(&policy, &old, &new);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(
+            said[0].starts_with("! allow    *.example.app: behind the company proxy"),
+            "{said:?}"
+        );
+        policy.upstream_proxy.as_mut().unwrap().by_address = true;
+        assert!(credentials_reached(&policy, &old, &new).is_empty());
+    }
+
+    #[test]
     fn a_projects_tunnel_the_baseline_refuses_is_shown_left_out() {
         let held = crate::baseline::parse("tunnels = false\n").unwrap();
         let old = parse("[[allow]]\nhost = \"docs.rs\"").unwrap();

@@ -22,7 +22,8 @@ umpio doctor --network
 where the password is kept, and the vault holds the password like any credential. Then
 `umpio doctor --network` opens a tunnel through the proxy to ghcr.io and says what stands in
 the way, such as a login the proxy wants or a certificate the gate would refuse.
-`umpio proxy` shows what is set and where it comes from.
+`umpio proxy` shows what is set and where it comes from, and `umpio proxy off` sends envs
+direct again, keeping your login for a later proxy unless you add `--login`.
 
 On a machine the company manages, the organization baseline may already set the proxy for
 every env ([organization baseline](../configuration.md#organization-baseline)). Then

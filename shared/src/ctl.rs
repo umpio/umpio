@@ -151,6 +151,10 @@ pub struct GateStatus {
     pub ca_pem_sha256: Option<String>,
     pub vault_configured: bool,
     pub pending_requests: usize,
+    /// Whether the gate's policy sends egress through a company proxy; `false` from a gate
+    /// older than umpio 0.9.3, which takes such a policy and leaves the proxy out.
+    #[serde(default)]
+    pub proxy: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

@@ -105,6 +105,25 @@ impl UpstreamProxy {
         }
         Ok(via)
     }
+
+    /// Of `addrs`, those a target that goes [`Route::Direct`] dials: all of them when
+    /// `no_proxy` names the host, otherwise those `no_proxy` names and the private ones that
+    /// `private_via_proxy` doesn't. A public address beside them in the answer never goes
+    /// direct, so a name someone else's DNS answers can't send the gate around the proxy.
+    pub fn direct_addrs(&self, host: &str, addrs: &[IpAddr]) -> Vec<IpAddr> {
+        if self.direct_by_name(host) {
+            return addrs.to_vec();
+        }
+        let via_proxy = names(&self.private_via_proxy, host, &[]);
+        addrs
+            .iter()
+            .copied()
+            .filter(|a| {
+                covers(&self.no_proxy, *a)
+                    || (is_private(*a) && !via_proxy && !covers(&self.private_via_proxy, *a))
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +135,12 @@ fn names(patterns: &[String], host: &str, addrs: &[IpAddr]) -> bool {
     patterns
         .iter()
         .any(|p| host_matches(p, host) || addrs.iter().any(|a| host_matches(p, &a.to_string())))
+}
+
+/// Whether one of `patterns` covers the address `a`.
+fn covers(patterns: &[String], a: IpAddr) -> bool {
+    let a = a.to_string();
+    patterns.iter().any(|p| host_matches(p, &a))
 }
 
 /// `host:port`, an IPv6 address bracketed.
@@ -379,6 +404,54 @@ where
 mod tests {
     use super::*;
 
+    /// The bytes the proxy sends after its answer are the tunnel's, however its answer is cut
+    /// into reads; a refusal is the proxy's error, and silence ends at the limit.
+    #[cfg(feature = "dial")]
+    #[tokio::test(start_paused = true)]
+    async fn a_tunnel_keeps_what_the_proxy_sent_after_its_answer() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let limit = std::time::Duration::from_secs(10);
+        let answer = |parts: &'static [&'static [u8]]| async move {
+            let (mut gate, mut proxy) = tokio::io::duplex(4096);
+            let said = tokio::spawn(async move {
+                let mut asked = vec![0u8; 4096];
+                let n = proxy.read(&mut asked).await.unwrap();
+                for part in parts {
+                    proxy.write_all(part).await.unwrap();
+                    tokio::task::yield_now().await;
+                }
+                (String::from_utf8_lossy(&asked[..n]).into_owned(), proxy)
+            });
+            let got = handshake(&mut gate, "example.com:443", Some("Basic eA=="), limit).await;
+            (got, said.await.unwrap())
+        };
+        let (got, (asked, _proxy)) = answer(&[b"HTTP/1.1 200 OK\r\n\r\n\x16\x03\x01"]).await;
+        assert_eq!(got.unwrap(), b"\x16\x03\x01");
+        assert!(
+            asked.starts_with("CONNECT example.com:443 HTTP/1.1\r\n"),
+            "{asked}"
+        );
+        assert!(
+            asked.contains("Proxy-Authorization: Basic eA==\r\n"),
+            "{asked}"
+        );
+        let (got, _) = answer(&[b"HTTP/1.1 200 Conn", b"ection established\r\n", b"\r\nhi"]).await;
+        assert_eq!(got.unwrap(), b"hi");
+        let (got, _) = answer(&[b"HTTP/1.1 200 OK\r\n\r\n"]).await;
+        assert!(got.unwrap().is_empty());
+        const REFUSED: &[u8] = b"HTTP/1.1 407 Login\r\nProxy-Authenticate: Basic realm=x\r\n\r\n";
+        let (got, _) = answer(&[REFUSED]).await;
+        assert!(
+            matches!(got, Err(ProxyError::Login { sent: true, ref schemes }) if schemes == &["Basic"]),
+            "{got:?}"
+        );
+        let (got, _) = answer(&[]).await;
+        assert!(
+            matches!(&got, Err(ProxyError::Broken(why)) if why.contains("within 10 s")),
+            "{got:?}"
+        );
+    }
+
     fn ips(list: &[&str]) -> Vec<IpAddr> {
         list.iter().map(|s| s.parse().unwrap()).collect()
     }
@@ -460,12 +533,29 @@ mod tests {
             p.route("wiki.intra.example", Lookup::Found(&private)),
             Ok(Route::Direct)
         );
-        // A mixed answer is a private target: the rule allowed private addresses for it.
+        // A mixed answer is a private target: the rule allowed private addresses for it. Only
+        // those go direct, never the public one beside them.
         let mixed = ips(&["93.184.216.34", "10.1.2.3"]);
         assert_eq!(
             p.route("both.example", Lookup::Found(&mixed)),
             Ok(Route::Direct)
         );
+        assert_eq!(p.direct_addrs("both.example", &mixed), ips(&["10.1.2.3"]));
+        // So with `no_proxy` naming a network: only the addresses in it.
+        let mut p = proxy();
+        p.no_proxy = vec!["203.0.113.0/24".into()];
+        let answer = ips(&["93.184.216.34", "203.0.113.9"]);
+        assert_eq!(
+            p.route("portal.example", Lookup::Found(&answer)),
+            Ok(Route::Direct)
+        );
+        assert_eq!(
+            p.direct_addrs("portal.example", &answer),
+            ips(&["203.0.113.9"])
+        );
+        // Named by its name, the whole answer.
+        p.no_proxy.push("portal.example".into());
+        assert_eq!(p.direct_addrs("portal.example", &answer), answer);
     }
 
     #[test]

@@ -21,7 +21,7 @@ hex.workspace = true
 base64.workspace = true
 tokio = { workspace = true, optional = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }
 
 [features]
@@ -30,10 +30,11 @@ tun = ["dep:libc"]
 # Reading requests on the gate's and vault's ctl sockets.
 ctl-server = ["dep:tokio"]
 # The CONNECT handshake with a company proxy (gate and vault).
-dial = ["dep:tokio"]
+dial = ["dep:tokio", "dep:libc"]
 
 [dev-dependencies]
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 proptest.workspace = true
 
 [lints]

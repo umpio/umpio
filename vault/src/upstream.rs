@@ -100,7 +100,8 @@ impl Way {
             .as_ref()
             .filter(|p| !p.direct_by_name(host))
         else {
-            return Ok(Box::new(TcpStream::connect((host, port)).await?));
+            let addrs = lookup(host, port, DIAL).await?;
+            return self.dial(host, addrs, false).await;
         };
         let found = found_here(host, port).await;
         let lookup = match &found {
@@ -108,7 +109,15 @@ impl Way {
             None => Lookup::None,
         };
         let target = match proxy.route(host, lookup).map_err(|u| anyhow!(u.0))? {
-            Route::Direct => return Ok(Box::new(TcpStream::connect((host, port)).await?)),
+            Route::Direct => {
+                // Only the addresses that earned it: never a public one beside a private one.
+                let ips = proxy.direct_addrs(host, found.as_deref().unwrap_or_default());
+                let addrs = ips
+                    .into_iter()
+                    .map(|ip| SocketAddr::new(ip, port))
+                    .collect();
+                return self.dial(host, addrs, false).await;
+            }
             Route::ByName => authority(host, port),
             Route::ByAddress => {
                 let mut ips = found.unwrap_or_default();
@@ -136,21 +145,30 @@ impl Way {
     /// leaves the host (the watcher refuses its own addresses, which are dialed from here), as
     /// the gate dials it.
     async fn dial_proxy(&self, proxy: &UpstreamProxy) -> Result<Box<dyn Conn>> {
-        let mut addrs: Vec<SocketAddr> = match &self.host.gateway {
+        let addrs = match &self.host.gateway {
             Some(at) if proxy.host.eq_ignore_ascii_case(shared::THIS_MACHINE) => {
                 let ip = shared::host::this_machine(at)
                     .map_err(|why| anyhow!("this machine's address: {why}"))?;
                 vec![SocketAddr::new(ip, proxy.port)]
             }
-            _ => tokio::net::lookup_host((proxy.host.as_str(), proxy.port))
-                .await?
-                .collect(),
+            _ => lookup(&proxy.host, proxy.port, DIAL).await?,
         };
+        self.dial(&proxy.host, addrs, true).await
+    }
+
+    /// The first of `addrs` (`host`'s) that connects, IPv4 first; with `from_mac`, those that
+    /// leave the host through the Mac's dialer where one is given.
+    async fn dial(
+        &self,
+        host: &str,
+        mut addrs: Vec<SocketAddr>,
+        from_mac: bool,
+    ) -> Result<Box<dyn Conn>> {
         addrs.sort_by_key(SocketAddr::is_ipv6);
         let mut failed = Vec::new();
         for addr in addrs {
             #[cfg(unix)]
-            if let Some(hd) = &self.host.dial
+            if let Some(hd) = self.host.dial.as_ref().filter(|_| from_mac)
                 && shared::host::leaves_host(addr.ip())
             {
                 use shared::hostdial::HostDialError;
@@ -173,22 +191,36 @@ impl Way {
             }
         }
         if failed.is_empty() {
-            bail!("{} has no address", proxy.host);
+            bail!("{host} has no address");
         }
         bail!("{}", failed.join("; "))
     }
 }
 
+/// `host`'s addresses on `port` within `limit`, each address family asked on its own where
+/// the system allows (`shared::resolve`, as the gate asks): asked for both, musl fails the
+/// whole name when a resolver fails AAAA.
+async fn lookup(host: &str, port: u16, limit: Duration) -> Result<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    #[cfg(unix)]
+    let found = shared::resolve::lookup(host, port, limit)
+        .await
+        .map_err(|e| anyhow!(e.message(host)));
+    #[cfg(not(unix))]
+    let found = match tokio::time::timeout(limit, tokio::net::lookup_host((host, port))).await {
+        Ok(Ok(addrs)) => Ok(addrs.collect()),
+        Ok(Err(e)) => Err(anyhow!("DNS lookup for {host} failed: {e}")),
+        Err(_) => Err(anyhow!("DNS lookup for {host} timed out")),
+    };
+    found
+}
+
 /// The addresses `host` resolves to here, if the resolver answers in time.
 async fn found_here(host: &str, port: u16) -> Option<Vec<IpAddr>> {
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        return Some(vec![ip]);
-    }
-    let found = tokio::time::timeout(LOOKUP_BESIDE_PROXY, tokio::net::lookup_host((host, port)))
-        .await
-        .ok()?
-        .ok()?;
-    let ips: Vec<IpAddr> = found.map(|a| a.ip()).collect();
+    let found = lookup(host, port, LOOKUP_BESIDE_PROXY).await.ok()?;
+    let ips: Vec<IpAddr> = found.iter().map(SocketAddr::ip).collect();
     (!ips.is_empty()).then_some(ips)
 }
 

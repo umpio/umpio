@@ -20,10 +20,10 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use crate::body::Body;
-use crate::resolve;
 use crate::state::State;
 use shared::host::default_gateway;
 use shared::hostdial::{HostDialError, OWN_ADDRESS};
+use shared::resolve;
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -185,7 +185,10 @@ pub async fn dial_tcp_to(
         .map_err(|u| DialError::Failed(u.0))?
     {
         Route::Direct => {
-            let addrs = vetted.unwrap_or_default();
+            // Only the addresses that earned it: never a public one beside a private one.
+            let direct = proxy.direct_addrs(host, &ips);
+            let mut addrs = vetted.unwrap_or_default();
+            addrs.retain(|a| direct.contains(&a.ip()));
             Ok((
                 connect(state, host, port, addrs, reach).await?,
                 Went::Direct,
@@ -665,6 +668,33 @@ pub const MAX_HEADER_LIST: u32 = 64 << 10;
 #[cfg(test)]
 mod this_machine_tests {
     use super::{default_gateway, refused, this_machine};
+
+    #[test]
+    fn a_name_that_didnt_resolve_waits_a_minute_and_the_list_stays_bounded() {
+        use super::{Duration, Instant, MISS_KEPT, MISSES, Misses};
+        let m = Misses::default();
+        m.note("intranet-only.example");
+        assert!(m.fresh("intranet-only.example"));
+        assert!(!m.fresh("other.example"));
+        let stale = Instant::now() - MISS_KEPT - Duration::from_secs(1);
+        let fill = |at: Instant| {
+            let mut map = crate::state::lock(&m.0);
+            map.clear();
+            map.extend((0..MISSES).map(|i| (format!("h{i}.example"), at)));
+        };
+        fill(stale);
+        assert!(!m.fresh("h0.example"));
+        m.note("new.example");
+        assert_eq!(crate::state::lock(&m.0).len(), 1, "stale names go first");
+        fill(Instant::now());
+        m.note("new.example");
+        assert_eq!(
+            crate::state::lock(&m.0).len(),
+            1,
+            "a full list of fresh ones starts over"
+        );
+        assert!(m.fresh("new.example"));
+    }
 
     #[test]
     fn only_this_machine_is_dialed_in_umpios_own_range() {

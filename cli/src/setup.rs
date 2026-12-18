@@ -567,6 +567,9 @@ pub fn setup(o: SetupOpts) -> Result<ExitCode> {
         global.connection = None;
         global.gvisor = None;
     }
+    // Before the runtime starts, which downloads umpio's VM and pulls through the proxy.
+    let baseline = crate::baseline::load()?;
+    let proxy = crate::proxy::setup_step(o.yes, &paths, &mut global, &baseline)?;
     match choice {
         RuntimeChoice::Container => apple_start(o.yes)?,
         RuntimeChoice::Podman => podman_ready(&o, &d, &paths, &mut global)?,
@@ -576,7 +579,7 @@ pub fn setup(o: SetupOpts) -> Result<ExitCode> {
         .iter()
         .find(|x| x.ready && x.runtime != choice)
         .map(|x| x.setup.clone());
-    finish(o, paths, global, other, first)
+    finish(o, paths, global, other, first, (&baseline, proxy))
 }
 
 /// The host and the runtimes found on it, Apple's first as setup lists them.
@@ -667,13 +670,14 @@ fn podman_ready(
 }
 
 /// Images, the vault and the summary, once the runtime is ready; the summary names the
-/// command that moves to `other`, another runtime that is ready here.
+/// command that moves to `other`, another runtime that is ready here, and the proxy's row.
 fn finish(
     o: SetupOpts,
     paths: Paths,
     mut global: config::GlobalConfig,
     other: Option<String>,
     first: bool,
+    (baseline, proxy): (&crate::baseline::Baseline, Option<String>),
 ) -> Result<ExitCode> {
     let rt = Runtime::from_config(&global)?;
     global.runtime.get_or_insert_with(|| rt.bin.clone());
@@ -707,11 +711,9 @@ fn finish(
             bail!("umpio's images are missing and this binary pins none; install a release build");
         }
     }
-    let baseline = crate::baseline::load()?;
-    let proxy = crate::proxy::setup_step(o.yes, &mut global, &baseline)?;
-    let proxy_ca = crate::proxy::setup_probe(o.yes, &paths, &mut global, &baseline)?;
+    let proxy_ca = crate::proxy::setup_probe(o.yes, &paths, &mut global, baseline)?;
     #[cfg(target_os = "macos")]
-    let roots = mac_roots(&o, &paths, &mut global, &baseline)?;
+    let roots = mac_roots(&o, &paths, &mut global, baseline)?;
     #[cfg(not(target_os = "macos"))]
     let roots: Option<String> = None;
     config::save_global(&paths, &global)?;

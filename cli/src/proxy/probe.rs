@@ -8,7 +8,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::pem::PemObject;
@@ -27,7 +27,8 @@ pub const TARGET: &str = "ghcr.io";
 
 const DIAL: Duration = Duration::from_secs(5);
 const READ: Duration = Duration::from_secs(10);
-/// The most the whole probe takes, a slow lookup of the proxy's name included.
+/// The most the probe takes before and after reading a password, a slow lookup of the proxy's
+/// name included; the read (which may wait for a person) isn't timed.
 const ALL: Duration = Duration::from_secs(25);
 
 /// What a tunnel through the proxy to [`TARGET`] met.
@@ -63,40 +64,73 @@ pub struct Inspection {
 /// the roots this machine and the `cas` files trust.
 pub fn probe(route: &UpstreamProxy, global: &GlobalConfig, baseline: &Baseline) -> Met {
     let login = global.proxy.as_ref().and_then(|p| p.login.clone());
-    let global = global.clone();
-    let cas = cas_files(&global, baseline);
+    let cas = cas_files(global, baseline);
     let host = route.host.clone();
     let port = route.port;
-    let (tx, rx) = std::sync::mpsc::channel();
+    let has_login = login.is_some();
+    bounded(
+        ALL,
+        move |basic| {
+            let ask = Ask {
+                host: &host,
+                port,
+                target: TARGET,
+                basic: has_login.then_some(basic),
+                public: Arc::new(public_roots()),
+            };
+            meet(&ask, |chain| {
+                let mut candidates = crate::trust::machine_roots();
+                candidates.extend(cas.iter().flat_map(|(_, c)| c.iter().cloned()));
+                let trusted: BTreeSet<String> = cas
+                    .iter()
+                    .flat_map(|(_, c)| c.iter().map(|c| c.sha256.clone()))
+                    .collect();
+                inspection(chain, TARGET, &candidates, &trusted)
+            })
+        },
+        || {
+            let l = login.as_ref().ok_or_else(|| anyhow!("no login"))?;
+            let password = Zeroizing::new(crate::secrets::resolve(global, &l.password)?);
+            Ok(shared::proxy::basic(&l.username, &password))
+        },
+    )
+}
+
+/// `work` on a thread of its own, given a way to ask for the login that `read` answers here:
+/// what comes before and after a read is bounded by `all`, the read (which may wait for a
+/// person) isn't.
+fn bounded(
+    all: Duration,
+    work: impl FnOnce(&dyn Fn() -> Result<Zeroizing<String>>) -> Met + Send + 'static,
+    read: impl Fn() -> Result<Zeroizing<String>>,
+) -> Met {
+    use std::sync::mpsc::channel;
+    /// What the thread says: it wants the login, or what it met.
+    enum Said {
+        Login,
+        Met(Met),
+    }
+    let (tx, rx) = channel();
+    let (auth_tx, auth_rx) = channel::<Result<Zeroizing<String>>>();
     std::thread::spawn(move || {
-        let basic = login.map(|l| {
-            move || -> Result<Zeroizing<String>> {
-                let password = Zeroizing::new(crate::secrets::resolve(&global, &l.password)?);
-                Ok(shared::proxy::basic(&l.username, &password))
-            }
-        });
-        let ask = Ask {
-            host: &host,
-            port,
-            target: TARGET,
-            basic: basic
-                .as_ref()
-                .map(|b| b as &dyn Fn() -> Result<Zeroizing<String>>),
-            public: Arc::new(public_roots()),
+        let asks = tx.clone();
+        let login = move || -> Result<Zeroizing<String>> {
+            asks.send(Said::Login)?;
+            auth_rx.recv()?
         };
-        let met = meet(&ask, |chain| {
-            let mut candidates = crate::trust::machine_roots();
-            candidates.extend(cas.iter().flat_map(|(_, c)| c.iter().cloned()));
-            let trusted: BTreeSet<String> = cas
-                .iter()
-                .flat_map(|(_, c)| c.iter().map(|c| c.sha256.clone()))
-                .collect();
-            inspection(chain, TARGET, &candidates, &trusted)
-        });
-        let _ = tx.send(met);
+        let _ = tx.send(Said::Met(work(&login)));
     });
-    rx.recv_timeout(ALL)
-        .unwrap_or_else(|_| Met::Unanswered(format!("no answer in {} seconds", ALL.as_secs())))
+    loop {
+        match rx.recv_timeout(all) {
+            Ok(Said::Met(met)) => return met,
+            Ok(Said::Login) => {
+                let _ = auth_tx.send(read());
+            }
+            Err(_) => {
+                return Met::Unanswered(format!("no answer in {} seconds", all.as_secs()));
+            }
+        }
+    }
 }
 
 /// The certificates of each CA file envs trust for every host: the baseline's, then
@@ -652,6 +686,32 @@ mod tests {
             "{line}"
         );
         assert_eq!(read.get(), 2, "NTLM reads no password");
+    }
+
+    #[test]
+    fn reading_the_password_takes_none_of_the_probes_time() {
+        let ms = Duration::from_millis;
+        let met = bounded(
+            ms(200),
+            |login| match login() {
+                Ok(auth) if auth.as_str() == "Basic x" => Met::Public,
+                other => Met::Unread(format!("{other:?}")),
+            },
+            || {
+                std::thread::sleep(ms(600));
+                Ok(Zeroizing::new("Basic x".into()))
+            },
+        );
+        assert!(matches!(met, Met::Public), "{met:?}");
+        let met = bounded(
+            ms(100),
+            move |_| {
+                std::thread::sleep(ms(400));
+                Met::Public
+            },
+            || unreachable!(),
+        );
+        assert!(matches!(met, Met::Unanswered(_)), "{met:?}");
     }
 
     #[test]

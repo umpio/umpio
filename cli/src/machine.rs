@@ -466,9 +466,13 @@ fn run(c: Command, what: &str) -> Result<()> {
 /// pulls (and removes what an earlier start copied when there are none). Without a company
 /// proxy, the variables umpio was started with stay as they are.
 fn machine_command(bin: &str) -> Command {
+    machine_command_through(bin, crate::proxy::configured().as_ref())
+}
+
+fn machine_command_through(bin: &str, route: Option<&shared::proxy::UpstreamProxy>) -> Command {
     let mut c = Command::new(bin);
-    if let Some(route) = crate::proxy::configured() {
-        c.envs(crate::proxy::runtime_vars(&route));
+    if let Some(route) = route {
+        c.envs(crate::proxy::runtime_vars(route));
     }
     c
 }
@@ -840,6 +844,30 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn umpios_vm_downloads_and_starts_with_the_company_proxy_envs_go_through() {
+        use std::ffi::OsStr;
+        let route = shared::proxy::UpstreamProxy {
+            host: shared::THIS_MACHINE.into(),
+            port: 3128,
+            ..Default::default()
+        };
+        let c = super::machine_command_through("podman", Some(&route));
+        let env: Vec<_> = c.get_envs().collect();
+        for var in ["HTTP_PROXY", "HTTPS_PROXY", "https_proxy"] {
+            assert!(
+                env.contains(&(OsStr::new(var), Some(OsStr::new("http://localhost:3128")))),
+                "{var}: {env:?}"
+            );
+        }
+        assert_eq!(
+            super::machine_command_through("podman", None)
+                .get_envs()
+                .count(),
+            0
+        );
+    }
+
     #[test]
     fn a_wrapper_an_older_umpio_wrote_gets_todays_flags_around_its_runsc() {
         let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \

@@ -11,7 +11,7 @@ release may break.
 
 - Where only the company's HTTP proxy leads out, envs go through it: `umpio setup` finds the
   proxy this machine uses and an inspecting proxy's CA, `umpio proxy` sets it and a Basic
-  login, and an organization baseline can set both for every env
+  login, and an organization baseline can set the proxy and its CA for every env
   ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
 
 ### Changed
@@ -29,7 +29,8 @@ release may break.
 - Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
   `container already exists`: they now wait for the first to start it.
 - Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
-  502 `DNS lookup … failed: Try again`: the gate now uses the IPv4 answer.
+  502 `DNS lookup … failed: Try again`, and the vault minted no tokens: both now use the IPv4
+  answer.
 
 ### Security
 

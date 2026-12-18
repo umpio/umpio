@@ -80,7 +80,12 @@ pub fn write(ctx: Option<&Ctx>, checks: &[String], file: Option<&str>) -> Result
         }
     }
 
-    let redactor = Redactor::for_host(secrets);
+    let login = config::load_global(&paths)
+        .ok()
+        .and_then(|g| g.proxy?.login)
+        .map(|l| login_names(&l.username))
+        .unwrap_or_default();
+    let redactor = Redactor::for_host(secrets, &login);
     let text = redactor.redact(&crate::text::lines(&out));
     let path = match file {
         Some(f) => crate::workspace::expand(f),
@@ -372,12 +377,14 @@ impl Redactor {
         }
     }
 
-    /// For this machine: its home folder, the user's names and git identity, and `secrets`.
-    pub fn for_host(secrets: Vec<String>) -> Self {
+    /// For this machine: its home folder, the user's names (and `also`) and git identity, and
+    /// `secrets`.
+    pub fn for_host(secrets: Vec<String>, also: &[String]) -> Self {
         let home = directories::BaseDirs::new().map(|b| b.home_dir().display().to_string());
         let mut users: Vec<String> = ["USER", "USERNAME", "LOGNAME"]
             .iter()
             .filter_map(|v| std::env::var(v).ok())
+            .chain(also.iter().cloned())
             .collect();
         if let Some(h) = &home
             && let Some(last) = Path::new(h).file_name()
@@ -414,6 +421,16 @@ impl Redactor {
         }
         t
     }
+}
+
+/// The names a proxy login's user name gives a person: itself, and the user without a domain
+/// (`CORP\alice`, `alice@corp.example`).
+fn login_names(username: &str) -> Vec<String> {
+    let user = username.rsplit('\\').next().unwrap_or(username);
+    let user = user.split('@').next().unwrap_or(user);
+    let mut names = vec![username.to_string(), user.to_string()];
+    names.dedup();
+    names
 }
 
 fn is_word(b: u8) -> bool {
@@ -794,6 +811,16 @@ mod tests {
             &["Alice Example".into(), "alice@corp.example".into()],
             vec!["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into()],
         )
+    }
+
+    #[test]
+    fn a_proxy_logins_user_is_a_user() {
+        assert_eq!(login_names(r"CORP\bob.k"), [r"CORP\bob.k", "bob.k"]);
+        assert_eq!(login_names("bob@corp.example"), ["bob@corp.example", "bob"]);
+        let r = Redactor::new(None, &login_names(r"CORP\bkowalski"), &[], vec![]);
+        let text = "[proxy.login]\nusername = 'CORP\\bkowalski'\n407 for BKowalski\n";
+        let out = r.redact(text);
+        assert!(!out.to_lowercase().contains("bkowalski"), "{out}");
     }
 
     #[test]

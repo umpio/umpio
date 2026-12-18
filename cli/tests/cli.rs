@@ -2612,6 +2612,11 @@ fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
     let said = |args: &[&str]| flat(&h.ok(args).all());
 
     assert!(said(&["proxy"]).contains("none: envs reach their upstreams directly"));
+    let json_proxy = || {
+        let out = h.ok(&["status", "-e", "web", "--json"]).stdout;
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["proxy"].clone()
+    };
+    assert_eq!(json_proxy(), serde_json::Value::Null);
     let set = said(&[
         "proxy",
         "set",
@@ -2634,6 +2639,7 @@ fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
         status.contains("proxy through proxy.corp.example:8080 but what goes direct"),
         "{status}"
     );
+    assert_eq!(json_proxy(), "proxy.corp.example:8080");
 
     // A login: its password a ref, never on the command line as itself.
     let login = said(&[
@@ -2719,6 +2725,28 @@ fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
         "{set}"
     );
     assert!(set.contains("private via it *.dmz.example"), "{set}");
+    let off = said(&["proxy", "off"]);
+    assert!(
+        off.contains("umpio proxy login; the rest is the organization baseline's")
+            && !off.contains("umpio proxy set"),
+        "{off}"
+    );
+}
+
+#[test]
+fn doctor_network_fails_on_a_company_proxy_that_doesnt_answer() {
+    let h = Home::new();
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    h.ok(&["proxy", "set", &format!("http://localhost:{port}")]);
+    let out = h.run(&["doctor", "--network"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    let said = flat(&out.stdout);
+    assert!(
+        said.contains("didn't answer") && said.contains("envs reach nothing through it"),
+        "{said}"
+    );
 }
 
 #[test]

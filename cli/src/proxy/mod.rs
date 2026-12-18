@@ -22,9 +22,11 @@ pub const GUIDE: &str = "https://github.com/umpio/umpio/blob/main/docs/guides/co
 
 /// Setup's proxy step: the baseline's named, config.toml's kept, or the one this machine uses
 /// offered and written on a yes (never under `yes` or without a terminal, which print the
-/// command instead). The summary's row.
+/// command instead). Written at once, as the runtime's start and pulls read config.toml. The
+/// summary's row.
 pub fn setup_step(
     yes: bool,
+    paths: &Paths,
     global: &mut GlobalConfig,
     baseline: &Baseline,
 ) -> Result<Option<String>> {
@@ -53,14 +55,11 @@ pub fn setup_step(
         return Ok(None);
     };
     if yes || !crate::prompt::interactive() {
-        let line = format!(
-            "this machine sends its traffic through the proxy {} ({}): `umpio setup` on a \
-             terminal offers it to every env, with what goes direct",
-            display(&found.url),
-            found.from
-        );
         println!();
-        out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
+        out_text!(
+            "{}",
+            crate::text::wrap(&unasked_line(&found), "", crate::text::columns())
+        );
         return Ok(None);
     }
     let direct = if found.no_proxy.is_empty() {
@@ -104,6 +103,9 @@ pub fn setup_step(
         login,
         ..Default::default()
     });
+    let mut saved = config::load_global(paths)?;
+    saved.proxy.clone_from(&global.proxy);
+    config::save_global(paths, &saved)?;
     if found.had_login {
         out!("its login stays out of config.toml: `umpio proxy login` sets it");
     }
@@ -117,6 +119,30 @@ pub fn setup_step(
         "{}; umpio proxy changes it",
         authority_of(&found.url)
     )))
+}
+
+/// Whether the gate took `policy`'s proxy, as its status says: a gate older than the proxy
+/// takes the policy and leaves the proxy out. A status that doesn't come says nothing.
+fn took(policy: &shared::policy::Policy, status: Result<shared::ctl::GateStatus>) -> bool {
+    policy.upstream_proxy.is_none() || !matches!(status, Ok(s) if !s.proxy)
+}
+
+/// What setup says of this machine's proxy when it doesn't ask: the command that sends envs
+/// through it.
+fn unasked_line(found: &detect::Found) -> String {
+    let direct = if found.no_proxy.is_empty() {
+        String::new()
+    } else {
+        format!(" --no-proxy {}", found.no_proxy.join(","))
+    };
+    format!(
+        "this machine sends its traffic through the proxy {} ({}): `umpio proxy set {}{}` \
+         sends every env through it",
+        display(&found.url),
+        found.from,
+        display(&found.url),
+        display(&direct)
+    )
 }
 
 /// Setup's tunnel through the proxy envs use ([`probe::probe`]): the root of an inspecting
@@ -573,7 +599,13 @@ pub fn off(login: bool) -> Result<ExitCode> {
         },
     ));
     rows.push(("applies", apply(paths, global)));
-    rows.push(("change it", "umpio proxy set <url>".into()));
+    rows.push((
+        "change it",
+        match &route {
+            Some(_) => "umpio proxy login; the rest is the organization baseline's".into(),
+            None => "umpio proxy set <url>".into(),
+        },
+    ));
     block!(
         "{}",
         crate::prompt::rows("company proxy", &rows, crate::text::columns())
@@ -689,6 +721,11 @@ fn apply(paths: Paths, global: GlobalConfig) -> String {
         .filter(|e| states.running(&crate::names::gate(e)))
     {
         match crate::sync::reapply(&ctx, env) {
+            Ok(Some(p)) if !took(&p.compiled.policy, crate::ctl::gate_status(&ctx.rt, env)) => {
+                crate::progress::warn(&format!(
+                    "`{env}`'s gate is older than the proxy; `umpio up -e {env}` applies it"
+                ));
+            }
             Ok(Some(_)) => now.push(format!("`{env}`")),
             Ok(None) => {}
             Err(e) => crate::progress::warn(&format!(
@@ -715,6 +752,46 @@ mod tests {
             no_proxy: no_proxy.iter().map(|e| e.to_string()).collect(),
             had_login: false,
         }
+    }
+
+    #[test]
+    fn a_gate_older_than_the_proxy_didnt_take_it() {
+        let status = |proxy| {
+            Ok(shared::ctl::GateStatus {
+                rules: 1,
+                ca_installed: true,
+                ca_pem_sha256: None,
+                vault_configured: true,
+                pending_requests: 0,
+                proxy,
+            })
+        };
+        let through = shared::policy::Policy {
+            upstream_proxy: Some(UpstreamProxy {
+                host: "proxy.corp.example".into(),
+                port: 8080,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(!took(&through, status(false)));
+        assert!(took(&through, status(true)));
+        assert!(took(&through, Err(anyhow!("no answer"))));
+        assert!(took(&shared::policy::Policy::default(), status(false)));
+    }
+
+    #[test]
+    fn setup_without_asking_names_the_command_that_sends_envs_through_the_proxy() {
+        assert!(
+            unasked_line(&found(&["*.corp.example", "10.0.0.0/8"])).contains(
+                "`umpio proxy set http://proxy.corp.example:8080 --no-proxy \
+                 *.corp.example,10.0.0.0/8`"
+            )
+        );
+        assert!(
+            unasked_line(&found(&[]))
+                .contains("`umpio proxy set http://proxy.corp.example:8080` sends every env")
+        );
     }
 
     #[test]

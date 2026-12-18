@@ -492,7 +492,8 @@ umpio itself contacts only:
 - the [model servers](docs/guides/model-servers.md) you add, or that answer on this machine's
   usual ports when it offers one, to ask what they serve;
 - the repository of a push you approve, through your git;
-- `1.1.1.1` and `example.com`, from a container, with `umpio doctor --network`.
+- `1.1.1.1` and `example.com`, from a container, with `umpio doctor --network`, and
+  `example.com` in this machine's DNS as `umpio setup` sends envs through a company proxy.
 
 `umpio doctor` also has each running env's gate look up a host its rules allow. All other
 traffic is the envs', as their policy allows. Release images are signed in the release workflow

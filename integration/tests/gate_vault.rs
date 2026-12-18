@@ -5303,10 +5303,13 @@ mod company_proxy {
             private_via_proxy: vec!["plain.test".into()],
             ..proxy.upstream()
         };
+        let says_proxy = |env: &Env| env.gate(&GateCtl::Status)["data"]["proxy"].clone();
+        assert_eq!(says_proxy(&env), false);
         env.apply(Policy {
             upstream_proxy: Some(company),
             ..reading(&["plain.test", "other.test"])
         });
+        assert_eq!(says_proxy(&env), true);
 
         for path in ["/a", "/b"] {
             // The sandbox's own login for a proxy goes no further than the gate.
@@ -5392,6 +5395,41 @@ mod company_proxy {
                 "CONNECT git.test:22 HTTP/1.1"
             ]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_login_the_vault_cant_give_sends_nothing_to_the_proxy() {
+        let up = answering("ok").await;
+        let at = *up.address();
+        let proxy = CompanyProxy::start(Opts {
+            login: true,
+            ..Opts::to(&[("plain.test", at)])
+        });
+        let env = Env::start(&[proxy.resolve(), ("plain.test", at)]);
+        env.apply(Policy {
+            upstream_proxy: Some(UpstreamProxy {
+                username: Some("alice".into()),
+                private_via_proxy: vec!["plain.test".into()],
+                ..proxy.upstream()
+            }),
+            ..reading(&["plain.test"])
+        });
+
+        // Not bound yet: `up` binds it.
+        let r = env.get("http://plain.test/x");
+        assert_eq!(r.status, 502, "{}", r.head);
+        assert!(r.body.contains("umpio up -e"), "{}", r.body);
+        assert!(proxy.heads().is_empty(), "{:?}", proxy.heads());
+
+        env.credentials(&[login()], &[("env:PROXY", "s3cret")]);
+        assert_eq!(env.get("http://plain.test/x").status, 200);
+        env.vault(&VaultCtl::Lock);
+        env.gate(&GateCtl::FlushCredentials);
+        let sent = proxy.heads().len();
+        let r = env.get("http://plain.test/x");
+        assert!(r.status == 403 && r.denied("locked"), "{}", r.head);
+        assert_eq!(proxy.heads().len(), sent, "{:?}", proxy.heads());
     }
 
     #[tokio::test(flavor = "multi_thread")]

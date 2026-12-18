@@ -119,6 +119,18 @@ proptest! {
             Ok(via)
         };
         prop_assert_eq!(p.route(host, lookup).map_err(|_| ()), want);
+        // What goes direct dials only the addresses that earned it: a public one only where
+        // `no_proxy` names it or the host, and at least one.
+        if want == Ok(Route::Direct) && found.is_some() {
+            let direct = p.direct_addrs(host, &addrs);
+            prop_assert!(!direct.is_empty());
+            for a in &direct {
+                prop_assert!(
+                    named(&no_proxy, host, &[]) || named(&no_proxy, "", &[*a]) || private(a),
+                    "{a} of {addrs:?} went direct"
+                );
+            }
+        }
         // The gate's check before any lookup agrees with the route.
         if p.direct_by_name(host) {
             prop_assert_eq!(p.route(host, lookup).ok(), Some(Route::Direct));

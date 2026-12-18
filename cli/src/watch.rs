@@ -599,13 +599,7 @@ impl Watcher {
                 d.set_nets(&nets);
                 self.dial_gates = Some((gates.clone(), Instant::now()));
             }
-            let mut want: Vec<(String, PathBuf)> = gates
-                .iter()
-                .map(|e| (e.clone(), env::link_sockets(ctx, e).dial))
-                .collect();
-            // The vault's mints through a company proxy; no env can be named so.
-            want.push(("the vault".into(), env::vault_dial_socket(ctx)));
-            d.keep(&want);
+            d.keep(&dialed(ctx, &gates));
         }
     }
 
@@ -1085,9 +1079,48 @@ fn reread_refused(
     }
 }
 
+/// Whose dials to private addresses come to this Mac, by the socket each dials through: each
+/// running gate's, and the vault's mints through a company proxy (no env can be named so).
+#[cfg(unix)]
+fn dialed(ctx: &Ctx, gates: &[String]) -> Vec<(String, PathBuf)> {
+    gates
+        .iter()
+        .map(|e| (e.clone(), env::link_sockets(ctx, e).dial))
+        .chain([("the vault".into(), env::vault_dial_socket(ctx))])
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_vaults_dials_come_to_this_mac_beside_each_gates() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Ctx::new(
+            crate::paths::Paths {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            crate::config::GlobalConfig::default(),
+            crate::runtime::Runtime {
+                bin: "container".into(),
+                flavor: crate::runtime::Flavor::Apple,
+                connection: None,
+                api: None,
+            },
+        );
+        let want = dialed(&ctx, &["web".into()]);
+        assert_eq!(
+            want,
+            [
+                ("web".into(), env::link_sockets(&ctx, "web").dial),
+                ("the vault".into(), env::vault_dial_socket(&ctx)),
+            ]
+        );
+        assert_ne!(want[0].1, want[1].1);
+    }
 
     #[test]
     fn failed_looks_end_the_watcher_after_a_while_and_never_while_it_links() {

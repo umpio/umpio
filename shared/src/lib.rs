@@ -25,6 +25,8 @@ pub mod profiles;
 pub mod provision;
 pub mod proxy;
 pub mod pty;
+#[cfg(all(unix, feature = "dial"))]
+pub mod resolve;
 #[cfg(all(target_os = "linux", feature = "tun"))]
 pub mod tun;
 

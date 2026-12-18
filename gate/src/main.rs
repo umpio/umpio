@@ -24,7 +24,6 @@ mod proxy;
 mod redirects;
 mod relay;
 mod requests;
-mod resolve;
 mod respond;
 mod screen;
 mod sniff;

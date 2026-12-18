@@ -217,13 +217,20 @@ shots *args: ui-build
 
 # A shell in an env behind a company proxy, for trying things by hand: squid with a Basic login
 # (`lab`, password `lab`) on top of its default rules, or with `mitm` mitmproxy inspecting TLS,
-# its CA in config.toml's `cas`. The proxy runs in the runtime, on this machine's port 13128;
-# the env is `proxy-lab` in a throwaway UMPIO_HOME, run by the debug build, with pypi.org and
-# github.com allowed. Leaves nothing behind but the proxy's image.
+# its CA in config.toml's `cas`. The proxy runs in the runtime, on port 13128 of this machine's
+# 127.0.0.1, which envs reach in umpio's podman VM and Docker Desktop (`just e2e` runs a proxy
+# test on every runtime); the env is `proxy-lab` in a throwaway UMPIO_HOME, run by the debug
+# build, with pypi.org and github.com allowed. Leaves nothing behind but the proxy's image.
 proxy-lab kind="squid":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{kind}}" in squid | mitm) ;; *) echo "proxy-lab: squid or mitm" >&2; exit 1 ;; esac
+    case "{{os()}}:{{runtime}}" in
+        linux:* | *:container*)
+            echo "proxy-lab: envs reach this machine's 127.0.0.1 only in umpio's podman VM" \
+                "or Docker Desktop; \`just e2e\` tests the proxy here" >&2
+            exit 1 ;;
+    esac
     cargo build -p cli
     umpio="{{target}}/debug/umpio"
     env=proxy-lab

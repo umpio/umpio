@@ -865,6 +865,15 @@ impl Runtime {
     /// Pull `image` as a step: a first pull can take minutes on a slow network, and the
     /// spinner's line shows the runtime's latest.
     pub fn pull(&self, image: &str) -> Result<()> {
+        self.pull_through(image, crate::proxy::configured)
+    }
+
+    /// [`Runtime::pull`], with `proxy` the company proxy envs go through.
+    fn pull_through(
+        &self,
+        image: &str,
+        proxy: impl FnOnce() -> Option<shared::proxy::UpstreamProxy>,
+    ) -> Result<()> {
         // Apple's CLI pulls only through `image pull`, and unpacks every platform of an index
         // unless told which: containers run on arm64 there.
         let args: &[&str] = match self.flavor {
@@ -883,7 +892,7 @@ impl Runtime {
         // go through; umpio's VM was started with it (`machine::start`), and Docker and Apple
         // pull through settings of their own.
         let local = (self.flavor == Flavor::Podman && self.connection.is_none())
-            .then(crate::proxy::configured)
+            .then(proxy)
             .flatten();
         let status = crate::progress::step(
             &format!("pulling {}", crate::text::short_digests(image)),
@@ -2221,6 +2230,45 @@ mod tests {
             connection: None,
             api: None,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_podman_pulls_through_the_company_proxy_and_one_in_a_vm_doesnt() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("podman");
+        let log = dir.path().join("env.log");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$HTTPS_PROXY\" \"$NO_PROXY\" >> '{}'\n",
+            log.display()
+        );
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let route = || {
+            Some(shared::proxy::UpstreamProxy {
+                host: "proxy.corp.example".into(),
+                port: 8080,
+                no_proxy: vec!["*.corp.example".into()],
+                username: Some("alice".into()),
+                ..Default::default()
+            })
+        };
+        let mut rt = Runtime {
+            bin: bin.display().to_string(),
+            ..rt(Flavor::Podman)
+        };
+        rt.pull_through("img", route).unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            logged.starts_with("http://proxy.corp.example:8080 .corp.example,localhost,"),
+            "{logged}"
+        );
+        std::fs::remove_file(&log).unwrap();
+        rt.connection = Some("umpio".into());
+        rt.pull_through("img", route).unwrap();
+        let logged = std::fs::read_to_string(&log).unwrap();
+        assert!(!logged.contains("proxy.corp.example"), "{logged}");
     }
 
     #[test]
