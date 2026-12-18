@@ -1,6 +1,7 @@
 //! Shared types and the policy engine. No I/O: the CLI, gate, vault and sandbox
 //! helper all depend on this crate, so it stays dependency-light and fully unit-tested. The
-//! one exception is `tun`, behind its feature, for the gate and the sandbox helper.
+//! exceptions, each behind its feature, are `tun` (the gate and the sandbox helper) and
+//! `proxy::handshake` (the gate and the vault).
 
 pub mod api;
 pub mod apis;
@@ -20,6 +21,7 @@ pub mod policy;
 pub mod presets;
 pub mod profiles;
 pub mod provision;
+pub mod proxy;
 pub mod pty;
 #[cfg(all(target_os = "linux", feature = "tun"))]
 pub mod tun;

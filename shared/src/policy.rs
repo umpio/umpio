@@ -697,6 +697,10 @@ pub struct Policy {
     /// `[cas]`, config.toml's `cas`.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub upstream_cas: std::collections::BTreeMap<String, String>,
+    /// The company proxy every target goes through but those that go direct
+    /// (`crate::proxy`), from config.toml's or the organization baseline's `[proxy]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_proxy: Option<crate::proxy::UpstreamProxy>,
     /// For a binding whose injections go with some methods only, how the user lets it go with
     /// others, as a sentence (`To let it write, …`): a rule allowing more would send those
     /// requests without it, so a denial names this instead of the rule.

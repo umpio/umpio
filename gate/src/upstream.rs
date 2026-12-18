@@ -1,18 +1,23 @@
 //! Dialing upstreams: resolve only after policy allowed the request, vet every address,
 //! connect to exactly the vetted address, verify TLS for the policy host.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper::client::conn::http2;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls_pki_types::ServerName;
+use shared::creds::CredentialError;
+use shared::events::Via;
 use shared::host::{is_never_dialed, is_private, leaves_host};
 use shared::policy::DenyReason;
+use shared::proxy::{Lookup, PROXY_BINDING, Route, UpstreamProxy, authority};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
+use zeroize::Zeroizing;
 
 use crate::body::Body;
 use crate::hostdial::HostDialError;
@@ -65,49 +70,282 @@ impl Reach {
     }
 }
 
+/// How a dial left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Went {
+    /// To the target's vetted addresses.
+    Direct,
+    /// Through a tunnel the company proxy opened (CONNECT).
+    Tunnel,
+    /// To the company proxy itself, which takes each plain HTTP/1.1 request in absolute form
+    /// naming `authority`.
+    Forward { authority: String },
+}
+
+impl Went {
+    pub fn via(&self) -> Via {
+        match self {
+            Went::Direct => Via::Direct,
+            Went::Tunnel | Went::Forward { .. } => Via::Proxy,
+        }
+    }
+
+    /// What an event says of it: nothing without a company proxy.
+    pub fn said(&self, state: &State) -> Option<Via> {
+        state.policy().upstream_proxy.is_some().then(|| self.via())
+    }
+}
+
+/// How long a name is looked up here before a dial through the company proxy goes by name: a
+/// resolver that knows only internal names may answer no other at all.
+const LOOKUP_BESIDE_PROXY: Duration = Duration::from_secs(3);
+/// How long a name that didn't resolve here goes by name without being asked again.
+const MISS_KEPT: Duration = Duration::from_secs(60);
+const MISSES: usize = 1024;
+
+/// Names that didn't resolve here lately, beside a company proxy: a resolver that never
+/// answers costs one wait a minute, not one a request.
+#[derive(Default)]
+pub struct Misses(std::sync::Mutex<HashMap<String, Instant>>);
+
+impl Misses {
+    fn fresh(&self, host: &str) -> bool {
+        crate::state::lock(&self.0)
+            .get(host)
+            .is_some_and(|at| at.elapsed() < MISS_KEPT)
+    }
+
+    fn note(&self, host: &str) {
+        let mut m = crate::state::lock(&self.0);
+        if m.len() >= MISSES {
+            m.retain(|_, at| at.elapsed() < MISS_KEPT);
+            if m.len() >= MISSES {
+                m.clear();
+            }
+        }
+        m.insert(host.to_string(), Instant::now());
+    }
+}
+
 pub async fn dial_tcp(
     state: &State,
     host: &str,
     port: u16,
     allow_private: bool,
-) -> Result<Box<dyn Io>, DialError> {
-    dial_tcp_to(state, host, port, allow_private, false).await
+) -> Result<(Box<dyn Io>, Went), DialError> {
+    let reach = Reach {
+        private: allow_private,
+        private_only: false,
+    };
+    dial_tcp_to(state, host, port, reach, false).await
 }
 
-/// [`dial_tcp`]; with `private_only`, every address `host` resolves to must be private: a
-/// credential that goes over plain HTTP goes to this machine (a model server's host), never
-/// where a DNS answer points it.
+/// A connection to `host:port` for a request under `reach`: direct, or through the company
+/// proxy the policy names, in a tunnel unless `forward` (a plain HTTP/1.1 request, which goes
+/// to the proxy itself). With `private_only` every address `host` resolves to must be private:
+/// a credential that goes over plain HTTP goes to this machine (a model server's host), never
+/// where a DNS answer points it, and never through the proxy.
 pub async fn dial_tcp_to(
     state: &State,
     host: &str,
     port: u16,
-    allow_private: bool,
-    private_only: bool,
+    reach: Reach,
+    forward: bool,
+) -> Result<(Box<dyn Io>, Went), DialError> {
+    let this_name = host.eq_ignore_ascii_case(shared::THIS_MACHINE);
+    let policy = state.policy();
+    let proxy = policy
+        .upstream_proxy
+        .as_ref()
+        .filter(|p| !this_name && !reach.private_only && !p.direct_by_name(host));
+    let Some(proxy) = proxy else {
+        let addrs = direct_addrs(state, host, port, reach).await?;
+        return Ok((
+            connect(state, host, port, addrs, reach).await?,
+            Went::Direct,
+        ));
+    };
+    // Vetted here where the resolver answers, so a name that leads inward is refused before
+    // the proxy sees it; one it doesn't answer, the proxy resolves.
+    let vetted = match found_beside_proxy(state, host, port).await {
+        Some((addrs, true)) => Some(addrs),
+        Some((addrs, false)) => Some(vet(host, addrs, false, reach, || {
+            this_machine_addrs(state)
+        })?),
+        None => None,
+    };
+    let ips: Vec<IpAddr> = vetted.iter().flatten().map(SocketAddr::ip).collect();
+    let found = match vetted {
+        Some(_) => Lookup::Found(&ips),
+        None => Lookup::None,
+    };
+    match proxy
+        .route(host, found)
+        .map_err(|u| DialError::Failed(u.0))?
+    {
+        Route::Direct => {
+            let addrs = vetted.unwrap_or_default();
+            Ok((
+                connect(state, host, port, addrs, reach).await?,
+                Went::Direct,
+            ))
+        }
+        Route::ByName => through(state, proxy, &authority(host, port), forward).await,
+        Route::ByAddress => {
+            let mut addrs = vetted.unwrap_or_default();
+            addrs.sort_by_key(|a| a.is_ipv6());
+            let mut last = DialError::Failed(format!("{host} has no addresses"));
+            for addr in addrs {
+                match through(state, proxy, &addr.to_string(), forward).await {
+                    Ok(done) => return Ok(done),
+                    Err(e @ DialError::Denied(_)) => return Err(e),
+                    Err(e) => last = e,
+                }
+            }
+            Err(last)
+        }
+    }
+}
+
+/// What a lookup here found of `host`, beside a proxy, and whether it is a test server, which
+/// isn't vetted; `None` where the resolver didn't answer, now or within [`MISS_KEPT`].
+async fn found_beside_proxy(
+    state: &State,
+    host: &str,
+    port: u16,
+) -> Option<(Vec<SocketAddr>, bool)> {
+    if let Some(addr) = test_server(state, host) {
+        return Some((vec![addr], true));
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some((vec![SocketAddr::new(ip, port)], false));
+    }
+    if state.misses.fresh(host) {
+        return None;
+    }
+    match resolve::lookup(host, port, LOOKUP_BESIDE_PROXY).await {
+        Ok(addrs) if !addrs.is_empty() => Some((addrs, false)),
+        _ => {
+            state.misses.note(host);
+            None
+        }
+    }
+}
+
+/// A connection through the company proxy to `target` (`host:port`): a tunnel it opened, or
+/// with `forward` the connection to the proxy, for requests in absolute form.
+async fn through(
+    state: &State,
+    proxy: &UpstreamProxy,
+    target: &str,
+    forward: bool,
+) -> Result<(Box<dyn Io>, Went), DialError> {
+    let mut io = dial_proxy(state, proxy).await?;
+    if forward {
+        let authority = target.to_string();
+        return Ok((io, Went::Forward { authority }));
+    }
+    let login = proxy_login(state, proxy).await?;
+    let auth = login.as_ref().map(|l| l.as_str());
+    let rest = shared::proxy::handshake(&mut io, target, auth, CONNECT_TIMEOUT)
+        .await
+        .map_err(|e| DialError::Failed(e.message(&proxy.authority(), target)))?;
+    let io: Box<dyn Io> = if rest.is_empty() {
+        io
+    } else {
+        Box::new(crate::sniff::Rewind::new(rest, io))
+    };
+    Ok((io, Went::Tunnel))
+}
+
+/// A connection to the company proxy. It was the user's to name, so it may be private (on the
+/// company's network, a helper on this machine); on Apple it leaves through the host, whose VPN
+/// may be the only way to it.
+async fn dial_proxy(state: &State, proxy: &UpstreamProxy) -> Result<Box<dyn Io>, DialError> {
+    let reach = Reach {
+        private: true,
+        private_only: false,
+    };
+    let said = |e: DialError| {
+        let why = match e {
+            DialError::Denied(reason) => reason.message(&proxy.host),
+            DialError::Failed(why) => why,
+        };
+        DialError::Failed(format!("the company proxy {}: {why}", proxy.authority()))
+    };
+    let addrs = direct_addrs(state, &proxy.host, proxy.port, reach)
+        .await
+        .map_err(said)?;
+    connect(state, &proxy.host, proxy.port, addrs, reach)
+        .await
+        .map_err(said)
+}
+
+/// `Proxy-Authorization` for the company proxy, where it has a login: its password from the
+/// vault.
+pub async fn proxy_login(
+    state: &State,
+    proxy: &UpstreamProxy,
+) -> Result<Option<Zeroizing<String>>, DialError> {
+    let Some(user) = &proxy.username else {
+        return Ok(None);
+    };
+    let Some(vault) = state.vault() else {
+        return Err(DialError::Denied(DenyReason::Locked));
+    };
+    match vault.get(PROXY_BINDING).await {
+        Ok(password) => Ok(Some(shared::proxy::basic(user, &password))),
+        Err(CredentialError::Locked) => Err(DialError::Denied(DenyReason::Locked)),
+        Err(CredentialError::NotBound) => Err(DialError::Failed(format!(
+            "the company proxy's login is not registered with the vault; run `umpio up -e {}` \
+             on the host",
+            state.cfg.env
+        ))),
+        Err(CredentialError::Failed(m)) => {
+            Err(DialError::Failed(format!("vault unavailable: {m}")))
+        }
+    }
+}
+
+/// The addresses a direct dial to `host` may go to: a test server's, an address named as the
+/// host, this machine's from the host gateway, or what the resolver answers, vetted for
+/// `reach`.
+async fn direct_addrs(
+    state: &State,
+    host: &str,
+    port: u16,
+    reach: Reach,
+) -> Result<Vec<SocketAddr>, DialError> {
+    if let Some(addr) = test_server(state, host) {
+        return Ok(vec![addr]);
+    }
+    let mut gateway = false;
+    let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+        vec![SocketAddr::new(ip, port)]
+    } else if let Some(at) = state.cfg.host_gateway.as_deref()
+        && host.eq_ignore_ascii_case(shared::THIS_MACHINE)
+    {
+        // Never DNS: on a LAN, a resolver may name another machine this.
+        gateway = true;
+        vec![SocketAddr::new(this_machine(at)?, port)]
+    } else {
+        resolve::lookup(host, port, CONNECT_TIMEOUT)
+            .await
+            .map_err(|e| DialError::Failed(e.message(host)))?
+    };
+    vet(host, addrs, gateway, reach, || this_machine_addrs(state))
+}
+
+/// A connection to the first of `addrs` that takes one.
+async fn connect(
+    state: &State,
+    host: &str,
+    port: u16,
+    mut addrs: Vec<SocketAddr>,
+    reach: Reach,
 ) -> Result<Box<dyn Io>, DialError> {
     let this_name = host.eq_ignore_ascii_case(shared::THIS_MACHINE);
-    let mut addrs: Vec<SocketAddr> = if let Some(addr) = test_server(state, host) {
-        vec![addr]
-    } else {
-        let mut gateway = false;
-        let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
-            vec![SocketAddr::new(ip, port)]
-        } else if let Some(at) = state.cfg.host_gateway.as_deref()
-            && this_name
-        {
-            // Never DNS: on a LAN, a resolver may name another machine this.
-            gateway = true;
-            vec![SocketAddr::new(this_machine(at)?, port)]
-        } else {
-            resolve::lookup(host, port, CONNECT_TIMEOUT)
-                .await
-                .map_err(|e| DialError::Failed(e.message(host)))?
-        };
-        let reach = Reach {
-            private: allow_private,
-            private_only,
-        };
-        vet(host, addrs, gateway, reach, || this_machine_addrs(state))?
-    };
+    let (allow_private, private_only) = (reach.private, reach.private_only);
     // IPv4 first: many networks (CI runners among them) have no IPv6 route, and each address
     // that can't connect costs a timeout.
     addrs.sort_by_key(|a| a.is_ipv6());
@@ -328,15 +566,17 @@ fn cannot_connect(host: &str, port: u16, failed: &[String], timed_out: Timeout) 
     msg
 }
 
-/// A dialed upstream connection, and whether it speaks HTTP/2.
+/// A dialed upstream connection, whether it speaks HTTP/2, and how it left.
 pub struct Dialed {
     pub io: Box<dyn Io>,
     pub h2: bool,
+    pub went: Went,
 }
 
 /// Dial `host` for HTTP/2 where `h2` (the client speaks it), else HTTP/1.1. Over TLS, HTTP/2
 /// is offered (ALPN) and the server may choose HTTP/1.1; over plain HTTP it is spoken with
-/// prior knowledge (h2c), and a server that doesn't speak it fails the request.
+/// prior knowledge (h2c), and a server that doesn't speak it fails the request. Through a
+/// company proxy, plain HTTP/1.1 goes to the proxy in absolute form and the rest in a tunnel.
 pub async fn dial(
     state: &State,
     host: &str,
@@ -345,9 +585,9 @@ pub async fn dial(
     reach: Reach,
     h2: bool,
 ) -> Result<Dialed, DialError> {
-    let tcp = dial_tcp_to(state, host, port, reach.private, reach.private_only).await?;
+    let (tcp, went) = dial_tcp_to(state, host, port, reach, !tls && !h2).await?;
     if !tls {
-        return Ok(Dialed { io: tcp, h2 });
+        return Ok(Dialed { io: tcp, h2, went });
     }
     let name = ServerName::try_from(host.to_string())
         .map_err(|_| DialError::Failed(format!("invalid TLS name {host}")))?;
@@ -362,17 +602,18 @@ pub async fn dial(
     let stream = tokio::time::timeout(CONNECT_TIMEOUT, connect)
         .await
         .map_err(|_| DialError::Failed(format!("TLS handshake with {host} timed out")))?
-        .map_err(|e| DialError::Failed(tls_failed(&state.cfg.env, host, &e)))?;
+        .map_err(|e| DialError::Failed(tls_failed(&state.cfg.env, host, &e, &went)))?;
     let h2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
     Ok(Dialed {
         io: Box::new(stream),
         h2,
+        went,
     })
 }
 
 /// Why the handshake with `host` failed; for a certificate no CA the gate trusts signed, how
-/// the user trusts the host's own.
-fn tls_failed(env: &str, host: &str, e: &std::io::Error) -> String {
+/// the user trusts the host's own, or through the company proxy, the proxy's.
+fn tls_failed(env: &str, host: &str, e: &std::io::Error, went: &Went) -> String {
     let unknown_ca = e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -383,7 +624,12 @@ fn tls_failed(env: &str, host: &str, e: &std::io::Error) -> String {
             )
         });
     let mut msg = format!("TLS handshake with {host} failed: {e}");
-    if unknown_ca {
+    if unknown_ca && *went != Went::Direct {
+        msg.push_str(
+            "; the company proxy may inspect TLS, signing with a CA of its own, which `umpio \
+             setup` trusts for every host (config.toml's `cas`)",
+        );
+    } else if unknown_ca {
         msg.push_str(&format!(
             "; if {host} has a CA of its own (an internal service), the user can trust it for \
              this host: umpio allow -e {env} {host} --ca <file>"
@@ -494,14 +740,23 @@ mod this_machine_tests {
 
 #[cfg(test)]
 mod connect_tests {
-    use super::{Timeout, cannot_connect, tls_failed};
+    use super::{Timeout, Went, cannot_connect, tls_failed};
 
     #[test]
-    fn an_unknown_ca_names_how_the_user_trusts_the_hosts_own() {
-        let failed = |e: rustls::Error| {
+    fn an_unknown_ca_names_how_the_user_trusts_the_hosts_own_or_the_proxys() {
+        let failed_via = |e: rustls::Error, went: Went| {
             let e = std::io::Error::new(std::io::ErrorKind::InvalidData, e);
-            tls_failed("web", "api.internal", &e)
+            tls_failed("web", "api.internal", &e, &went)
         };
+        let failed = |e: rustls::Error| failed_via(e, Went::Direct);
+        let proxied = failed_via(
+            rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer),
+            Went::Tunnel,
+        );
+        assert!(
+            proxied.ends_with("trusts for every host (config.toml's `cas`)"),
+            "{proxied}"
+        );
         let unknown = failed(rustls::Error::InvalidCertificate(
             rustls::CertificateError::UnknownIssuer,
         ));

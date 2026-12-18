@@ -8,6 +8,7 @@ mod feeds;
 mod git;
 mod github;
 mod providers;
+mod proxy;
 mod servers;
 mod ssh;
 
@@ -35,6 +36,7 @@ use cas::{ca_file, compile_cas};
 use git::compile_git;
 use github::compile_github;
 use providers::{compile_custom, compile_provider};
+use proxy::compile_proxy;
 use servers::{check_custom_credentials, check_server_tokens, compile_servers};
 use ssh::{GITHUB_SSH_REMOTES, compile_ssh};
 
@@ -61,6 +63,8 @@ pub enum Origin {
         provider: String,
         kind: String,
     },
+    /// The company proxy's login (config.toml's `[proxy]`).
+    Proxy,
 }
 
 /// For each binding with an injection that goes with some methods only, how the user lets it go
@@ -132,7 +136,7 @@ fn grants(
                 Some(a) => forge(&a.read_repos, !a.feeds.is_empty()),
                 None => continue,
             },
-            Origin::Ssh => continue,
+            Origin::Ssh | Origin::Proxy => continue,
         };
         if !text.is_empty() {
             out.entry(i.binding.clone()).or_insert(text);
@@ -460,6 +464,7 @@ pub fn compile(
     check_server_tokens(&b.injections)?;
     check_custom_credentials(&b.injections)?;
     let trusted_cas = compile_cas(cfg, &b.injections, &mut upstream_cas)?;
+    let upstream_proxy = compile_proxy(&mut b, cfg.proxy.as_ref())?;
     let grants = grants(env, cfg, &b.injections, &b.origins);
     let policy = Policy {
         env: env.to_string(),
@@ -482,6 +487,7 @@ pub fn compile(
         plain_http_credentials: b.plain_http_credentials,
         redirects: b.redirects,
         upstream_cas,
+        upstream_proxy,
         grants,
     };
     // A tunnel passes bytes unread: one you or a repository wrote can't cover a host whose

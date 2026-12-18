@@ -55,6 +55,8 @@ pub struct State {
     pub host_dial: std::sync::OnceLock<crate::hostdial::HostDial>,
     pub redirects: crate::redirects::Permits,
     pub pool: Arc<crate::pool::Pool>,
+    /// Names that didn't resolve here lately, beside a company proxy.
+    pub misses: crate::upstream::Misses,
 }
 
 impl State {
@@ -92,6 +94,7 @@ impl State {
             host_dial: std::sync::OnceLock::new(),
             redirects: Default::default(),
             pool: Default::default(),
+            misses: Default::default(),
             cfg,
         }))
     }

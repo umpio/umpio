@@ -1,8 +1,9 @@
 # Egress through a company proxy
 
-A design note: what was decided and checked on 2026-12-18, and what is still open. None of
-it is built. The marks say where a claim comes from: [V] read in this repo, [W] from
-the web, [I] inferred and still to check.
+A design note: what was decided and checked on 2026-12-18, and what is still open. Step 1
+of [the first release](#the-first-release) is built on this branch; the rest isn't. The marks
+say where a claim comes from: [V] read in this repo, [W] from the web, [I] inferred and still
+to check.
 
 Many companies let nothing out but their HTTP proxy. There, the gate reaches no upstream: it
 resolves each name with the system's resolver and connects to the address, so every allowed
@@ -247,7 +248,9 @@ too, because the laptop's network reaches only the proxy or an internal app sits
 | Direct, then the proxy | try one, fall back to the other | no setting | every new connection to an unroutable address waits for its timeout, and one host with two paths is hard to read in events |
 | Follow the PAC | its answer per exact host decides | no list to keep | only with PAC evaluation in the CLI, and wildcards fall back to the default |
 
-Decided: `[proxy]` says it, as `private_via_proxy`. A private target through the proxy adds no
+Decided: `[proxy]` says it, as `private_via_proxy`. Where `no_proxy` names a target too, by
+its name or an address, it goes direct: `no_proxy` means never through the proxy, and the gate
+checks it by name before any lookup. A private target through the proxy adds no
 risk line: the gate can't check the address the proxy picks, but the rule already allowed
 that host's address to be private. On Apple such a target needs no `hostdial`; only the proxy
 does.
@@ -259,7 +262,8 @@ release, so the first release fixes it:
 
 - The `[proxy]` table, one type for config.toml and the baseline: `url`, `no_proxy`,
   `private_via_proxy`, `by_address` and `login`.
-- `no_proxy`'s matching, one meaning, documented.
+- `no_proxy`'s matching, one meaning, documented, and its precedence over
+  `private_via_proxy`.
 - The route: this machine and `allow_private` targets direct unless `private_via_proxy` names
   them, other targets through the proxy unless `no_proxy` names them, and no fallback to a
   direct dial.
@@ -275,9 +279,15 @@ All of it, on every runtime, built in this order:
    `no_proxy` and `private_via_proxy`, events and refusals, with the unit, `just it` and CLI
    tests.
 2. The baseline's `[proxy]` and `cas`.
-3. Setup's detection, its `cas` offer and its px line; doctor's checks; the guides for each
-   runtime's pulls and for px (PAC, NTLM, Kerberos).
-4. Apple through `hostdial`, measured, and `just e2e` with squid and mitmproxy.
+3. Setup's detection, its `cas` offer and its px line; a `proxy` command, which shows the proxy
+   and where it comes from, and sets it (`set <url>`, with `--no-proxy`,
+   `--private-via-proxy` and `--by-address`), its login (`login`, which asks for the password
+   and keeps it as other secrets are kept) or none (`off`), as the gate's and `compile`'s
+   errors already say; doctor's checks; the guides for each runtime's pulls and for px (PAC,
+   NTLM, Kerberos).
+4. Apple through `hostdial`, measured, the vault's mints there included (its VM has no
+   `hostdial` yet, so it reaches neither a proxy on a VPN nor px on the Mac), and `just e2e`
+   with squid and mitmproxy.
 
 Left for when someone needs them, since each is a new key or a new URL scheme that leaves
 every existing file meaning what it did: HTTPS and SOCKS proxies, a failover list of proxies,

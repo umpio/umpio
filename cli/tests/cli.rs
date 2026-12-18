@@ -2557,3 +2557,48 @@ fn a_start_that_waits_on_a_network_ends_naming_it() {
 fn show(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
+
+#[test]
+fn a_company_proxy_is_config_tomls_and_one_it_cant_use_is_refused_naming_the_fix() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    let proxy = |p: &str| std::fs::write(&global, format!("{text}\n[proxy]\n{p}")).unwrap();
+
+    proxy(
+        "url = \"http://proxy.corp.example:8080\"\nno_proxy = [\"*.corp.example\"]\n\
+         login = { username = \"alice\", password = \"env:PROXY_PW\" }\n",
+    );
+    h.ok(&["status", "-e", "web"]);
+
+    for (bad, said) in [
+        (
+            "url = \"https://proxy.corp.example:8443\"\n",
+            "[proxy] url:",
+        ),
+        (
+            "url = \"http://proxy.corp.example:8080\"\nno_proxy = [\".corp.example\"]\n",
+            "[proxy] no_proxy:",
+        ),
+    ] {
+        proxy(bad);
+        let out = h.run(&["status", "-e", "web"]);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(out.stderr.contains(said), "{}", out.stderr);
+    }
+
+    // An env's own file names none: every env leaves the same way.
+    std::fs::write(&global, &text).unwrap();
+    h.write_env(
+        "web",
+        &format!("{ENV}\n[proxy]\nurl = \"http://proxy.corp.example:8080\"\n"),
+    );
+    let out = h.run(&["status", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("the company proxy is this machine's, for every env"),
+        "{}",
+        out.stderr
+    );
+}

@@ -869,6 +869,8 @@ export type UmpioEvent = {
   binding?: string;
   /** The agent an [`EventKind::Agent`] event is of (`claude-code`). */
   agent?: string;
+  /** How it left, where a company proxy is set. */
+  via?: Via;
 };
 
 export type VaultEnvSummary = {
@@ -918,6 +920,12 @@ export type VaultView = {
 };
 
 export type Verdict = "allow" | "deny";
+
+/**
+ * How a request or tunnel the gate let through left, where a company proxy is set
+ * (`crate::proxy`).
+ */
+export type Via = "proxy" | "direct";
 
 /** The disk holding envs, as the UI shows it. */
 export type VmDisk = {

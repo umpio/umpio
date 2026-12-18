@@ -53,6 +53,15 @@ pub enum Verdict {
     Deny,
 }
 
+/// How a request or tunnel the gate let through left, where a company proxy is set
+/// (`crate::proxy`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum Via {
+    Proxy,
+    Direct,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Event {
     pub seq: u64,
@@ -96,6 +105,9 @@ pub struct Event {
     /// The agent an [`EventKind::Agent`] event is of (`claude-code`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// How it left, where a company proxy is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
 }
 
 /// Reserved name used by `sandbox selftest`; its events are hidden from egress views.

@@ -68,6 +68,9 @@ pub struct GlobalConfig {
     /// network's that inspects TLS, roots this Mac trusts (`umpio setup` offers them).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cas: Vec<String>,
+    /// The company proxy every env's egress goes through (`umpio proxy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
     /// Refused, with where credentials go instead ([`env_only`]).
     #[serde(
         rename = "credentials",
@@ -97,6 +100,34 @@ pub struct GlobalConfig {
     /// Credentials kept once here, lent to each env that names them in `uses` (`library.rs`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub library: BTreeMap<String, Library>,
+}
+
+/// `[proxy]` in config.toml: the company proxy every target goes through but those that go
+/// direct (`shared::proxy`, `compile/proxy.rs`).
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    /// `http://<host>:<port>`; `localhost` is a helper on this machine.
+    pub url: String,
+    /// Targets that go direct: hosts, `*.` patterns, addresses and CIDRs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_proxy: Vec<String>,
+    /// Private targets (a rule with private access allows them) that go through the proxy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub private_via_proxy: Vec<String>,
+    /// CONNECT to the address the gate vetted, never the name.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_address: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<ProxyLogin>,
+}
+
+/// A Basic login to the proxy: its password is a secret ref, held by the vault.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyLogin {
+    pub username: String,
+    pub password: String,
 }
 
 /// `[library.<name>]` in config.toml: what an env that `uses` it gets under its own.
@@ -137,8 +168,8 @@ impl GlobalConfig {
         self.mute.iter().chain(&cfg.mute).cloned().collect()
     }
 
-    /// Put these denies, mutes, CAs and `[install]` under an env's, each deny noting where it
-    /// came from.
+    /// Put these denies, mutes, CAs, the proxy and `[install]` under an env's, each deny noting
+    /// where it came from.
     pub fn layer_under(&self, cfg: &mut EnvConfig) {
         cfg.install = crate::deps::merged(&self.install, &cfg.install);
         let mut deny: Vec<Deny> = self
@@ -156,6 +187,7 @@ impl GlobalConfig {
         cfg.deny = deny;
         cfg.mute = self.mutes_for(cfg);
         cfg.every_host_cas = self.cas.clone();
+        cfg.proxy = self.proxy.clone();
     }
 }
 
@@ -816,6 +848,9 @@ pub struct EnvConfig {
     /// config.toml's `cas`, trusted for every host; set by `GlobalConfig::layer_under`.
     #[serde(skip)]
     pub every_host_cas: Vec<String>,
+    /// config.toml's `[proxy]`; set by `GlobalConfig::layer_under`.
+    #[serde(skip)]
+    pub proxy: Option<Proxy>,
     /// The `-name` entries of the env's own file (`EnvFile::parse`).
     #[serde(skip)]
     pub drops: Drops,

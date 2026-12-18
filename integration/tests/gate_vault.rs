@@ -28,6 +28,7 @@ use shared::identity::{DENIED_HEADER, GATE_BIN, VAULT_BIN, vars};
 use shared::policy::{
     Access, AccessLevel, BodyDeny, CompiledRule, GithubGuard, Mode, Policy, Redirect, Rule,
 };
+use shared::proxy::UpstreamProxy;
 use wiremock::matchers::{any, header, header_exists, method, path, path_regex, query_param};
 use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
 
@@ -208,6 +209,9 @@ struct Env {
     dialing: Arc<AtomicBool>,
     /// CAs every applied policy carries unless it names its own (`with_cas`).
     cas: BTreeMap<String, String>,
+    /// The company proxy every applied policy names unless it names its own, and the vault's
+    /// bindings carry (`with_proxy`).
+    proxy: Option<UpstreamProxy>,
     /// The gate's environment, to start it again (`restart_gate`).
     gate_vars: Vec<(String, OsString)>,
     gate_proc: Proc,
@@ -328,6 +332,7 @@ impl Env {
             (vars::STATE_DIR, dir.path().join("gate").into()),
             (vars::CTL_SOCKET, gate_sock.clone().into()),
             (vars::TEST_RESOLVE, resolve.join(",").into()),
+            (vars::EVENTS_FILE, dir.path().join("events.jsonl").into()),
         ]);
         gate.extend(gate_env.iter().map(|(k, v)| (*k, (*v).into())));
         let gate_vars: Vec<(String, OsString)> =
@@ -352,6 +357,7 @@ impl Env {
             dial_sock,
             dialing: Arc::new(AtomicBool::new(false)),
             cas: BTreeMap::new(),
+            proxy: None,
             gate_vars,
             gate_proc,
             _vault: vault,
@@ -403,17 +409,54 @@ impl Env {
         self
     }
 
+    /// With this company proxy in every policy applied and in the vault's bindings.
+    fn with_proxy(mut self, proxy: UpstreamProxy) -> Env {
+        self.proxy = Some(proxy);
+        self
+    }
+
     fn apply(&self, policy: Policy) {
+        let upstream_cas = if policy.upstream_cas.is_empty() {
+            self.cas.clone()
+        } else {
+            policy.upstream_cas.clone()
+        };
+        let upstream_proxy = policy.upstream_proxy.clone().or_else(|| self.proxy.clone());
         let policy = Box::new(Policy {
             env: ENV.into(),
-            upstream_cas: if policy.upstream_cas.is_empty() {
-                self.cas.clone()
-            } else {
-                policy.upstream_cas.clone()
-            },
+            upstream_cas,
+            upstream_proxy,
             ..policy
         });
         self.gate(&GateCtl::ApplyPolicy { policy });
+    }
+
+    /// The gate's events, once `done` holds of them (within 10 s).
+    fn events(&self, done: impl Fn(&[serde_json::Value]) -> bool) -> Vec<serde_json::Value> {
+        let file = self._dir.path().join("events.jsonl");
+        let start = Instant::now();
+        loop {
+            let events: Vec<serde_json::Value> = std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|l| serde_json::from_str(l).ok())
+                .collect();
+            if done(&events) || start.elapsed() > Duration::from_secs(10) {
+                return events;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// The first event of a request or tunnel to `host`, once the gate wrote one.
+    fn event_for(&self, host: &str) -> serde_json::Value {
+        let of = |e: &serde_json::Value| {
+            e["host"] == host && (e["kind"] == "http" || e["kind"] == "tunnel")
+        };
+        self.events(|evs| evs.iter().any(of))
+            .into_iter()
+            .find(of)
+            .unwrap_or_else(|| panic!("no event for {host}"))
     }
 
     /// Register the env's bindings with the vault and unlock it with `secrets`.
@@ -426,6 +469,8 @@ impl Env {
             env: ENV.into(),
             token_sha256: hex::encode(Sha256::digest(TOKEN.as_bytes())),
             bindings,
+            proxy: self.proxy.clone(),
+            cas: self.cas.clone(),
         });
         let secrets = secrets
             .iter()
@@ -993,6 +1038,8 @@ async fn a_token_counts_only_on_its_own_envs_socket() {
         env: "other".into(),
         token_sha256: hex::encode(Sha256::digest(b"other-token")),
         bindings: BTreeMap::from([("t.key".to_string(), secret("env:Y"))]),
+        proxy: None,
+        cas: BTreeMap::new(),
     });
     let ok = env.credential_as(ENV, TOKEN, "t.key");
     assert_eq!(
@@ -4888,5 +4935,639 @@ mod pipeline {
                 vec!["a.test:8081/3"]
             ]
         );
+    }
+}
+
+/// The gate and the vault behind a company proxy (`Policy::upstream_proxy`).
+mod company_proxy {
+    use super::*;
+
+    use std::net::Shutdown;
+
+    use shared::proxy::PROXY_BINDING;
+
+    /// `Proxy-Authorization` for alice's login, `s3cret`.
+    const LOGIN: &str = "Basic YWxpY2U6czNjcmV0";
+
+    /// What the test proxy does: CONNECT tunnels and plain HTTP/1.1 in absolute form, kept
+    /// alive, to the servers it alone knows by name (`names`; an address it connects as given).
+    /// With `login` it asks for alice's Basic login first; it refuses tunnels to port 22; for
+    /// the hosts in `inspect` it ends TLS itself, with a leaf its own CA signed, and sends the
+    /// request on in plain HTTP.
+    #[derive(Clone, Default)]
+    struct Opts {
+        names: Vec<(String, SocketAddr)>,
+        login: bool,
+        inspect: Vec<(String, Arc<ServerConfig>)>,
+    }
+
+    impl Opts {
+        fn to(names: &[(&str, SocketAddr)]) -> Opts {
+            Opts {
+                names: names.iter().map(|(n, a)| (n.to_string(), *a)).collect(),
+                ..Default::default()
+            }
+        }
+
+        fn find(&self, authority: &str) -> Option<SocketAddr> {
+            let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+            let host = host.trim_start_matches('[').trim_end_matches(']');
+            self.names
+                .iter()
+                .find(|(n, _)| n == host)
+                .map(|(_, a)| *a)
+                .or_else(|| authority.parse().ok())
+        }
+    }
+
+    /// A TLS server config for `name`, with a leaf `ca` signed.
+    fn inspecting(ca: &TestCa, name: &str) -> (String, Arc<ServerConfig>) {
+        let (cert, key) = ca.leaf(name);
+        let cfg = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key)
+            .unwrap();
+        (name.to_string(), Arc::new(cfg))
+    }
+
+    struct CompanyProxy {
+        addr: SocketAddr,
+        /// Every request head it read, in order, an inspected tunnel's too.
+        heads: Arc<Mutex<Vec<String>>>,
+        conns: Arc<AtomicUsize>,
+    }
+
+    impl CompanyProxy {
+        fn start(opts: Opts) -> CompanyProxy {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let heads = Arc::new(Mutex::new(Vec::new()));
+            let conns = Arc::new(AtomicUsize::new(0));
+            let (h, c) = (heads.clone(), conns.clone());
+            std::thread::spawn(move || {
+                for tcp in listener.incoming().flatten() {
+                    c.fetch_add(1, Ordering::SeqCst);
+                    let (opts, h) = (opts.clone(), h.clone());
+                    std::thread::spawn(move || serve(tcp, &opts, &h));
+                }
+            });
+            CompanyProxy { addr, heads, conns }
+        }
+
+        fn heads(&self) -> Vec<String> {
+            self.heads.lock().unwrap().clone()
+        }
+
+        /// The request lines it read.
+        fn lines(&self) -> Vec<String> {
+            self.heads()
+                .iter()
+                .map(|h| h.lines().next().unwrap_or("").to_string())
+                .collect()
+        }
+
+        fn conns(&self) -> usize {
+            self.conns.load(Ordering::SeqCst)
+        }
+
+        /// The proxy as a policy names it. The gate dials it as a test server
+        /// (`resolve`), the vault at its address.
+        fn upstream(&self) -> UpstreamProxy {
+            UpstreamProxy {
+                host: "127.0.0.1".into(),
+                port: self.addr.port(),
+                ..Default::default()
+            }
+        }
+
+        /// The test server entry that lets the gate dial it.
+        fn resolve(&self) -> (&'static str, SocketAddr) {
+            ("127.0.0.1", self.addr)
+        }
+    }
+
+    /// The value of the header `name` in `head`.
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+        })
+    }
+
+    fn read_body(s: &mut impl Read, head: &str) -> Vec<u8> {
+        let len = header(head, "content-length").map_or(0, |v| v.parse().unwrap());
+        let mut body = vec![0u8; len];
+        let _ = s.read_exact(&mut body);
+        body
+    }
+
+    /// The request of `head` in origin form for `path`, without the proxy's headers, closing.
+    fn origin_form(method: &str, path: &str, head: &str, body: &[u8]) -> Vec<u8> {
+        let mut out = format!("{method} {path} HTTP/1.1\r\n");
+        for l in head.lines().skip(1).filter(|l| !l.is_empty()) {
+            let name = l
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if !matches!(
+                name.as_str(),
+                "proxy-authorization" | "proxy-connection" | "connection"
+            ) {
+                out.push_str(&format!("{l}\r\n"));
+            }
+        }
+        out.push_str("Connection: close\r\n\r\n");
+        let mut out = out.into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// What `to` answers `request`, its `Connection` header left out so the answer keeps the
+    /// connection it goes back on.
+    fn relay(to: SocketAddr, request: &[u8]) -> Option<Vec<u8>> {
+        let mut up = TcpStream::connect(to).ok()?;
+        up.write_all(request).ok()?;
+        let mut resp = Vec::new();
+        up.read_to_end(&mut resp).ok()?;
+        let at = resp.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+        let head = String::from_utf8_lossy(&resp[..at]).into_owned();
+        let mut out = String::new();
+        for l in head.split("\r\n").filter(|l| !l.is_empty()) {
+            if !l.to_ascii_lowercase().starts_with("connection:") {
+                out.push_str(&format!("{l}\r\n"));
+            }
+        }
+        out.push_str("\r\n");
+        let mut out = out.into_bytes();
+        out.extend_from_slice(&resp[at..]);
+        Some(out)
+    }
+
+    const BAD_GATEWAY: &[u8] =
+        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+    fn serve(mut tcp: TcpStream, opts: &Opts, heads: &Mutex<Vec<String>>) {
+        let _ = tcp.set_read_timeout(Some(Duration::from_secs(10)));
+        loop {
+            let Ok(head) = read_head(&mut tcp) else {
+                return;
+            };
+            heads.lock().unwrap().push(head.clone());
+            let mut line = head.lines().next().unwrap_or("").split(' ');
+            let (method, target) = (line.next().unwrap_or(""), line.next().unwrap_or(""));
+            if opts.login && header(&head, "proxy-authorization") != Some(LOGIN) {
+                let _ = tcp.write_all(
+                    b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                      Proxy-Authenticate: Basic realm=\"corp\"\r\n\
+                      Content-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            if method == "CONNECT" {
+                return tunnel(tcp, target, opts, heads);
+            }
+            let body = read_body(&mut tcp, &head);
+            let rest = target.strip_prefix("http://").unwrap_or("");
+            let (authority, path) = match rest.find('/') {
+                Some(i) => (&rest[..i], &rest[i..]),
+                None => (rest, "/"),
+            };
+            let resp = opts
+                .find(authority)
+                .and_then(|to| relay(to, &origin_form(method, path, &head, &body)));
+            let Some(resp) = resp else {
+                let _ = tcp.write_all(BAD_GATEWAY);
+                return;
+            };
+            if tcp.write_all(&resp).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn tunnel(mut tcp: TcpStream, target: &str, opts: &Opts, heads: &Mutex<Vec<String>>) {
+        if target.ends_with(":22") {
+            let _ = tcp.write_all(
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
+        let Some(to) = opts.find(target) else {
+            let _ = tcp.write_all(BAD_GATEWAY);
+            return;
+        };
+        let host = target.rsplit_once(':').map_or(target, |(h, _)| h);
+        if let Some((_, cfg)) = opts.inspect.iter().find(|(n, _)| n == host) {
+            let _ = tcp.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+            let mut tls = StreamOwned::new(ServerConnection::new(cfg.clone()).unwrap(), tcp);
+            let Ok(head) = read_head(&mut tls) else {
+                return;
+            };
+            heads.lock().unwrap().push(head.clone());
+            let body = read_body(&mut tls, &head);
+            let mut line = head.lines().next().unwrap_or("").split(' ');
+            let (method, path) = (line.next().unwrap_or(""), line.next().unwrap_or("/"));
+            let resp = relay(to, &origin_form(method, path, &head, &body));
+            let _ = tls.write_all(&resp.unwrap_or_else(|| BAD_GATEWAY.to_vec()));
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            return;
+        }
+        let Ok(up) = TcpStream::connect(to) else {
+            let _ = tcp.write_all(BAD_GATEWAY);
+            return;
+        };
+        let _ = tcp.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+        let (mut down_to, mut down_from) = (tcp.try_clone().unwrap(), up.try_clone().unwrap());
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut down_from, &mut down_to);
+            let _ = down_to.shutdown(Shutdown::Write);
+        });
+        let (mut tcp, mut up) = (tcp, up);
+        let _ = std::io::copy(&mut tcp, &mut up);
+        let _ = up.shutdown(Shutdown::Write);
+    }
+
+    fn reading(hosts: &[&str]) -> Policy {
+        Policy {
+            rules: hosts.iter().map(|h| read(h, h)).collect(),
+            ..Default::default()
+        }
+    }
+
+    async fn answering(body: &str) -> MockServer {
+        let up = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&up)
+            .await;
+        up
+    }
+
+    /// The binding of the proxy's password, `env:PROXY`.
+    fn login() -> (&'static str, BindingSpec) {
+        let spec = BindingSpec::Static {
+            secret_ref: "env:PROXY".into(),
+        };
+        (PROXY_BINDING, spec)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn https_goes_in_a_tunnel_the_proxy_opens_to_a_name_only_it_resolves() {
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
+        let forge_ca = TestCa::new("forge CA");
+        let forge = Https::start(&forge_ca, "forge.test");
+        let proxy = CompanyProxy::start(Opts::to(&[("forge.test", forge.addr)]));
+        let env = Env::start(&[proxy.resolve()])
+            .with_cas(upstream_cas(&[("forge.test", &forge_ca)]))
+            .with_proxy(proxy.upstream());
+        env_ca.install(&env);
+        env.apply(reading(&["forge.test"]));
+
+        let r = env.https(&env_ca, "forge.test", "/x", &[]);
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(proxy.lines(), ["CONNECT forge.test:443 HTTP/1.1"]);
+        let seen = forge.seen();
+        assert_eq!(seen[0].sni.as_deref(), Some("forge.test"));
+        let inner = seen[0].head.to_ascii_lowercase();
+        assert!(!inner.contains("proxy-"), "{inner}");
+        assert_eq!(env.event_for("forge.test")["via"], "proxy");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_request_the_policy_denies_never_reaches_the_proxy() {
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
+        let proxy = CompanyProxy::start(Opts::default());
+        let env = Env::start(&[proxy.resolve()]).with_proxy(proxy.upstream());
+        env_ca.install(&env);
+        env.apply(reading(&["allowed.test"]));
+
+        let r = env.get("http://other.test/x");
+        assert!(r.status == 403 && r.denied("no_rule"), "{}", r.head);
+        let r = env.https(&env_ca, "other.test", "/x", &[]);
+        assert!(r.status == 403 && r.denied("no_rule"), "{}", r.head);
+        assert_eq!(proxy.conns(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn no_proxy_this_machine_and_private_addresses_go_direct() {
+        let up = answering("direct").await;
+        let at = *up.address();
+        let proxy = CompanyProxy::start(Opts::default());
+        let env = Env::start(&[
+            proxy.resolve(),
+            ("named.test", at),
+            ("lan.test", at),
+            (shared::THIS_MACHINE, at),
+        ])
+        .with_proxy(UpstreamProxy {
+            no_proxy: vec!["named.test".into()],
+            ..proxy.upstream()
+        });
+        env.apply(reading(&["named.test", "lan.test", shared::THIS_MACHINE]));
+
+        // By name; resolved here to a private address (a test server's); this machine.
+        for host in ["named.test", "lan.test", shared::THIS_MACHINE] {
+            let r = env.get(&format!("http://{host}/x"));
+            assert_eq!(
+                (r.status, r.body.as_str()),
+                (200, "direct"),
+                "{host}: {}",
+                r.head
+            );
+            assert_eq!(env.event_for(host)["via"], "direct", "{host}");
+        }
+        assert_eq!(proxy.conns(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn plain_http_goes_to_the_proxy_in_absolute_form_with_its_login_on_each_request() {
+        let up = answering("ok").await;
+        let at = *up.address();
+        let proxy = CompanyProxy::start(Opts {
+            login: true,
+            ..Opts::to(&[("plain.test", at), ("other.test", at)])
+        });
+        let env = Env::start(&[proxy.resolve(), ("plain.test", at)]);
+        env.credentials(&[login()], &[("env:PROXY", "s3cret")]);
+        let company = UpstreamProxy {
+            username: Some("alice".into()),
+            private_via_proxy: vec!["plain.test".into()],
+            ..proxy.upstream()
+        };
+        env.apply(Policy {
+            upstream_proxy: Some(company),
+            ..reading(&["plain.test", "other.test"])
+        });
+
+        for path in ["/a", "/b"] {
+            // The sandbox's own login for a proxy goes no further than the gate.
+            let theirs = [("Proxy-Authorization", "Basic c2FuZGJveDp4")];
+            let r = env.request("GET", &format!("http://plain.test{path}"), &theirs, b"");
+            assert_eq!((r.status, r.body.as_str()), (200, "ok"), "{}", r.head);
+        }
+        assert_eq!(
+            proxy.lines(),
+            [
+                "GET http://plain.test:80/a HTTP/1.1",
+                "GET http://plain.test:80/b HTTP/1.1"
+            ]
+        );
+        for head in proxy.heads() {
+            assert_eq!(header(&head, "proxy-authorization"), Some(LOGIN), "{head}");
+        }
+        // The connection to the proxy was kept for the second request, and only for its host.
+        assert_eq!(proxy.conns(), 1);
+        assert_eq!(env.get("http://other.test/c").status, 200);
+        assert_eq!(proxy.conns(), 2);
+        assert_eq!(env.event_for("plain.test")["via"], "proxy");
+        let events = env.events(|evs| evs.iter().filter(|e| e["kind"] == "http").count() >= 3);
+        let said = serde_json::to_string(&events).unwrap();
+        assert!(
+            !said.contains("YWxpY2U6czNjcmV0") && !said.contains("s3cret"),
+            "{said}"
+        );
+
+        // Without the proxy, what was kept through it is not used again.
+        env.apply(reading(&["plain.test"]));
+        assert_eq!(env.get("http://plain.test/d").status, 200);
+        assert_eq!(proxy.lines().len(), 3);
+        assert_eq!(up.received_requests().await.unwrap().len(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_tunnel_goes_through_the_proxy_and_one_it_refuses_fails_naming_it() {
+        let proxy = CompanyProxy::start(Opts::to(&[("git.test", echo_server())]));
+        let env = Env::start(&[proxy.resolve()]).with_proxy(proxy.upstream());
+        let tunnel = |port: u16| {
+            let mut t = read(&format!("git{port}"), "git.test");
+            t.rule.access = Access::Level(AccessLevel::Write);
+            t.rule.mode = Mode::Tunnel;
+            t.rule.port = Some(port);
+            t
+        };
+        env.apply(Policy {
+            rules: vec![tunnel(22), tunnel(2222)],
+            ..Default::default()
+        });
+        let connect = |port: u16| {
+            let mut s = TcpStream::connect(("127.0.0.1", env.gate_port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            let req = format!("CONNECT git.test:{port} HTTP/1.1\r\nHost: git.test:{port}\r\n\r\n");
+            s.write_all(req.as_bytes()).unwrap();
+            s
+        };
+
+        let mut s = connect(2222);
+        let head = read_head(&mut s).unwrap();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        s.write_all(b"ping").unwrap();
+        let mut echo = [0u8; 4];
+        s.read_exact(&mut echo).unwrap();
+        assert_eq!(&echo, b"ping");
+        drop(s);
+        assert_eq!(env.event_for("git.test")["via"], "proxy");
+
+        let r = exchange(&mut connect(22), b"");
+        assert_eq!(r.status, 502, "{}", r.head);
+        let said = format!(
+            "the company proxy 127.0.0.1:{} refused git.test:22 (403 Forbidden)",
+            proxy.addr.port()
+        );
+        assert!(r.body.contains(&said), "{}", r.body);
+        assert!(!r.body.contains("sandbox request"), "{}", r.body);
+        assert_eq!(
+            proxy.lines(),
+            [
+                "CONNECT git.test:2222 HTTP/1.1",
+                "CONNECT git.test:22 HTTP/1.1"
+            ]
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_login_the_proxy_wants_and_the_env_lacks_fails_naming_the_command() {
+        let up = answering("ok").await;
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
+        let forge_ca = TestCa::new("forge CA");
+        let forge = Https::start(&forge_ca, "forge.test");
+        let proxy = CompanyProxy::start(Opts {
+            login: true,
+            ..Opts::to(&[("plain.test", *up.address()), ("forge.test", forge.addr)])
+        });
+        let env = Env::start(&[proxy.resolve()])
+            .with_cas(upstream_cas(&[("forge.test", &forge_ca)]))
+            .with_proxy(proxy.upstream());
+        env_ca.install(&env);
+        env.apply(reading(&["plain.test", "forge.test"]));
+
+        let wants = format!(
+            "the company proxy 127.0.0.1:{} wants a login (Basic); `umpio proxy login` sets it",
+            proxy.addr.port()
+        );
+        let r = env.get("http://plain.test/x");
+        assert_eq!(r.status, 502, "{}", r.head);
+        assert!(r.body.contains(&wants), "{}", r.body);
+        assert!(!r.head.contains("proxy-authenticate"), "{}", r.head);
+        let r = env.https(&env_ca, "forge.test", "/x", &[]);
+        assert_eq!(r.status, 502, "{}", r.head);
+        assert!(r.body.contains(&wants), "{}", r.body);
+        assert!(forge.seen().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn an_inspecting_proxy_is_trusted_only_with_its_ca() {
+        let up = answering("inspected").await;
+        let env_ca = TestCa::new("umpio sandbox CA (it)");
+        let proxy_ca = TestCa::new("company proxy CA");
+        let proxy = CompanyProxy::start(Opts {
+            inspect: vec![inspecting(&proxy_ca, "forge.test")],
+            ..Opts::to(&[("forge.test", *up.address())])
+        });
+        let env = Env::start(&[proxy.resolve()]).with_proxy(proxy.upstream());
+        env_ca.install(&env);
+        env.apply(reading(&["forge.test"]));
+
+        let r = env.https(&env_ca, "forge.test", "/x", &[]);
+        assert_eq!(r.status, 502, "{}", r.head);
+        assert!(
+            r.body.contains("TLS handshake with forge.test failed")
+                && r.body.contains("config.toml's `cas`"),
+            "{}",
+            r.body
+        );
+        assert!(up.received_requests().await.unwrap().is_empty());
+
+        env.apply(Policy {
+            upstream_cas: upstream_cas(&[("*", &proxy_ca)]),
+            ..reading(&["forge.test"])
+        });
+        let r = env.https(&env_ca, "forge.test", "/x", &[]);
+        assert_eq!(
+            (r.status, r.body.as_str()),
+            (200, "inspected"),
+            "{}",
+            r.head
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_private_target_goes_through_the_proxy_only_where_the_user_said() {
+        let up = answering("ok").await;
+        let at = *up.address();
+        let proxy = CompanyProxy::start(Opts::to(&[("10.0.0.5", at)]));
+        let env = Env::start(&[proxy.resolve(), ("lan.test", at)]);
+        let private = |mut r: CompiledRule| {
+            r.rule.allow_private = true;
+            r
+        };
+        let rules = vec![
+            read("localhost", "localhost"),
+            private(read("ten", "10.0.0.5")),
+            private(read("lan", "lan.test")),
+        ];
+        let mut company = UpstreamProxy {
+            private_via_proxy: vec!["10.0.0.0/8".into()],
+            ..proxy.upstream()
+        };
+        env.apply(Policy {
+            rules: rules.clone(),
+            upstream_proxy: Some(company.clone()),
+            ..Default::default()
+        });
+
+        // Resolved here to a private address, without private access: refused before the
+        // proxy hears of it.
+        let r = env.get("http://localhost/x");
+        assert!(r.status == 403 && r.denied("private_address"), "{}", r.head);
+        // An address `private_via_proxy` names: through the proxy, by name.
+        assert_eq!(env.get("http://10.0.0.5/x").status, 200);
+        // A private address it doesn't name: direct.
+        assert_eq!(env.get("http://lan.test/x").status, 200);
+        assert_eq!(proxy.lines(), ["GET http://10.0.0.5:80/x HTTP/1.1"]);
+
+        // By address: the one vetted here, never the name.
+        company.private_via_proxy = vec!["lan.test".into()];
+        company.by_address = true;
+        env.apply(Policy {
+            rules,
+            upstream_proxy: Some(company),
+            ..Default::default()
+        });
+        assert_eq!(env.get("http://lan.test/y").status, 200);
+        assert_eq!(
+            proxy.lines().last().unwrap(),
+            &format!("GET http://{at}/y HTTP/1.1")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn a_proxy_that_is_down_fails_the_request_naming_it() {
+        let port = free_port();
+        let env = Env::start(&[("127.0.0.1", SocketAddr::from(([127, 0, 0, 1], port)))])
+            .with_proxy(UpstreamProxy {
+                host: "127.0.0.1".into(),
+                port,
+                ..Default::default()
+            });
+        env.apply(reading(&["plain.test"]));
+
+        let r = env.get("http://plain.test/x");
+        assert_eq!(r.status, 502, "{}", r.head);
+        let said = format!("the company proxy 127.0.0.1:{port}: could not connect");
+        assert!(r.body.contains(&said), "{}", r.body);
+        assert_eq!(env.event_for("plain.test")["status"], 502);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "spawns binaries; run with `just it`"]
+    async fn the_vault_mints_through_the_proxy_with_its_login_and_ca() {
+        let api = MockServer::start().await;
+        github_mints(&api, 42, TimeDelta::hours(1)).await;
+        let proxy_ca = TestCa::new("company proxy CA");
+        let proxy = CompanyProxy::start(Opts {
+            login: true,
+            inspect: vec![inspecting(&proxy_ca, "api.github.test")],
+            ..Opts::to(&[("api.github.test", *api.address())])
+        });
+        let env = Env::start(&[proxy.resolve()])
+            .with_cas(upstream_cas(&[("*", &proxy_ca)]))
+            .with_proxy(UpstreamProxy {
+                username: Some("alice".into()),
+                ..proxy.upstream()
+            });
+        let mut github = app(&api, 42, &["web"], &[("contents", "read")]);
+        if let BindingSpec::GithubApp { api_base, .. } = &mut github {
+            *api_base = "https://api.github.test".into();
+        }
+        env.credentials(
+            &[("github", github), login()],
+            &[("env:APP", APP_KEY), ("env:PROXY", "s3cret")],
+        );
+
+        let r = env.credential("github");
+        assert_eq!(r.status, 200, "{}", r.body);
+        assert_eq!(r.json()["value"], "ghs_1");
+        let heads = proxy.heads();
+        assert_eq!(
+            heads[0].lines().next(),
+            Some("CONNECT api.github.test:443 HTTP/1.1")
+        );
+        assert_eq!(header(&heads[0], "proxy-authorization"), Some(LOGIN));
+        assert_eq!(header(&heads[1], "proxy-authorization"), None);
+        assert_eq!(api.received_requests().await.unwrap().len(), 1);
     }
 }

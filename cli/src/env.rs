@@ -199,6 +199,12 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
         log_mb: Some(VAULT_LOG_MB),
         ..Default::default()
     };
+    // A company proxy on this machine (px) is `host.docker.internal` to the vault's mints too,
+    // which Docker Engine on Linux knows only when told.
+    if rt.flavor == Flavor::Docker {
+        spec.add_hosts
+            .push((shared::THIS_MACHINE.into(), "host-gateway".into()));
+    }
     if apple {
         // A volume there is attached to one running container, and a socket on a tmpfs or a
         // read-only root is not published: the vault's own folder holds the one socket.

@@ -116,6 +116,8 @@ fn bind(ctx: &Ctx, env: &str, state: &EnvState, compiled: &Compiled) -> Result<(
             env: env.into(),
             token_sha256: hex::encode(Sha256::digest(state.vault_token.as_bytes())),
             bindings: compiled.bindings.clone(),
+            proxy: compiled.policy.upstream_proxy.clone(),
+            cas: compiled.policy.upstream_cas.clone(),
         },
     )?;
     Ok(())

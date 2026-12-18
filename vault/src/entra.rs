@@ -3,7 +3,6 @@
 //! the one host the vault reaches for these is login.microsoftonline.com.
 
 use std::fmt::Write as _;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -38,7 +37,7 @@ fn login_base() -> String {
 
 /// A token for `audience` as service principal `client_id` of `tenant`, and when it expires.
 pub async fn client_credentials(
-    tls: &Arc<rustls::ClientConfig>,
+    way: &upstream::Way,
     tenant: &str,
     client_id: &str,
     secret: &str,
@@ -58,7 +57,7 @@ pub async fn client_credentials(
     ]);
     let headers = [("accept", "application/json")];
     let (status, text) = upstream::post(
-        tls,
+        way,
         &url,
         &headers,
         "application/x-www-form-urlencoded",
