@@ -52,7 +52,7 @@ pub struct State {
     /// host's certificate may chain to. Built from each policy applied.
     host_tls: RwLock<HostTls>,
     /// Apple: the host's dialer for private addresses (`hostdial.rs`), set once at start.
-    pub host_dial: std::sync::OnceLock<crate::hostdial::HostDial>,
+    pub host_dial: std::sync::OnceLock<shared::hostdial::HostDial>,
     pub redirects: crate::redirects::Permits,
     pub pool: Arc<crate::pool::Pool>,
     /// Names that didn't resolve here lately, beside a company proxy.

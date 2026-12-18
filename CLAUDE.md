@@ -272,10 +272,10 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   macOS's NAT for VMs translates only out of the primary interface (pf anchor
   `com.apple.internet-sharing/shared_v4`), never onto a
   VPN, so the gate's dials under an `allow_private` rule, to private and public addresses
-  (`host::leaves_host`), go over links the watcher opens to its published `dial.sock`
-  (`gate/src/hostdial.rs`); the watcher checks the address again and connects from the Mac
-  (`cli/src/hostdial.rs`), refusing its own addresses and the runtime's networks, which the
-  gate then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
+  (`host::leaves_host`), and the vault's to a company proxy go over links the watcher opens to
+  each one's published `dial.sock` (`shared/src/hostdial.rs`); the watcher checks the address
+  again and connects from the Mac (`cli/src/hostdial.rs`), refusing its own addresses and the
+  runtime's networks, which the gate or vault then dials itself. Apple caps no container's output: a gate writes its events to a capped file in its volume
   (`UMPIO_EVENTS_FILE`), which umpio reads through `umpio-gate events` (`events::in_file`),
   and init.sh closes the dev container's output once ready (`UMPIO_OUTPUT=startup`).
   A volume is a sparse disk image that keeps what deleted files used unless its filesystem

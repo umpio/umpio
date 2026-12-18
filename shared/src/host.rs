@@ -481,6 +481,36 @@ pub fn split_target(target: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// This machine's address as `UMPIO_HOST_GATEWAY` gives it: an address, or `route` for the
+/// default route's gateway (Apple's VMs, where nothing names this machine).
+pub fn this_machine(at: &str) -> Result<IpAddr, String> {
+    if let Ok(ip) = at.parse() {
+        return Ok(ip);
+    }
+    if at != "route" {
+        return Err(format!(
+            "{} is neither an address nor `route`",
+            crate::identity::vars::HOST_GATEWAY
+        ));
+    }
+    let table = std::fs::read_to_string("/proc/net/route").map_err(|e| e.to_string())?;
+    default_gateway(&table).ok_or_else(|| "no default route".into())
+}
+
+/// The gateway of the default route in a `/proc/net/route` table (addresses in hex, in the
+/// host's byte order: little-endian on the machines a gate runs on).
+pub fn default_gateway(table: &str) -> Option<IpAddr> {
+    table.lines().skip(1).find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let (dest, gw) = (f.get(1)?, f.get(2)?);
+        if *dest != "00000000" {
+            return None;
+        }
+        let n = u32::from_str_radix(gw, 16).ok().filter(|n| *n != 0)?;
+        Some(IpAddr::V4(std::net::Ipv4Addr::from(n.swap_bytes())))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -16,7 +16,6 @@ mod eventlog;
 mod events;
 mod guards;
 mod handler;
-mod hostdial;
 mod imds;
 mod limits;
 mod mitm;
@@ -249,7 +248,7 @@ async fn serve() -> Result<()> {
 
     let state = State::load(cfg)?;
     if let Some(l) = host_dial {
-        let _ = state.host_dial.set(hostdial::HostDial::serve(l));
+        let _ = state.host_dial.set(shared::hostdial::HostDial::serve(l));
     }
     let pool = state.pool.clone();
     tokio::spawn(async move { pool.reap().await });

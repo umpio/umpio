@@ -28,6 +28,27 @@ fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// How mints reach this machine (`UMPIO_HOST_GATEWAY`) and what only it reaches: on Apple, the
+/// watcher's links to `UMPIO_HOST_DIAL`, which dial from the Mac.
+fn host_reach() -> Result<upstream::HostReach> {
+    Ok(upstream::HostReach {
+        gateway: var(vars::HOST_GATEWAY),
+        #[cfg(unix)]
+        dial: match var(vars::HOST_DIAL) {
+            Some(path) => {
+                use std::os::unix::fs::PermissionsExt;
+                let path = Path::new(&path);
+                let _ = std::fs::remove_file(path);
+                let listener =
+                    UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+                Some(shared::hostdial::HostDial::serve(listener))
+            }
+            None => None,
+        },
+    })
+}
+
 async fn serve() -> Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     // Gates reach the vault on a socket per env, made in this folder for each bound env, or
@@ -52,7 +73,7 @@ async fn serve() -> Result<()> {
         std::fs::set_permissions(&ctl_path, std::fs::Permissions::from_mode(0o600))?;
     }
 
-    let vault = Arc::new(Vault::new(client_tls()));
+    let vault = Arc::new(Vault::new(client_tls()).reaching(host_reach()?));
     vault.emit(Event {
         kind: Some(EventKind::Lifecycle),
         message: Some(format!("vault {} started (locked)", shared::VERSION)),

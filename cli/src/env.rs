@@ -159,6 +159,8 @@ pub fn ensure_vault(ctx: &Ctx) -> Result<VaultStatus> {
 /// image (owned by its user) on Apple, where it publishes one socket from there.
 const VAULT_SOCKETS: &str = shared::identity::VAULT_SOCKETS_DIR;
 const APPLE_VAULT_SOCKET: &str = shared::dir!(vault_sockets, "vault.sock");
+/// Where the vault's mints on Apple reach a company proxy on a private address (`hostdial.rs`).
+const APPLE_VAULT_DIAL: &str = shared::dir!(vault_sockets, "dial.sock");
 
 /// The vault from its image `image_id`, its egress network and its socket volume, and what it
 /// holds once it answers. `up`s at once make one vault: each waits on [`vault_lock`] while
@@ -213,13 +215,23 @@ fn start_vault(ctx: &Ctx, image_id: &str) -> Result<VaultStatus> {
         if let Some(dir) = host.parent() {
             own_dir(dir)?;
         }
+        // A company proxy is dialed as the gates dial: on a private address from the Mac,
+        // and on this machine at the VM's gateway.
         spec.env = vec![
             (vars::CTL_SOCKET.into(), shared::ctl::CTL_SOCKET.into()),
             (vars::VAULT_SOCKET.into(), APPLE_VAULT_SOCKET.into()),
+            (vars::HOST_DIAL.into(), APPLE_VAULT_DIAL.into()),
+            (vars::HOST_GATEWAY.into(), "route".into()),
         ];
         spec.mounts.clear();
         spec.read_only = false;
-        spec.published_sockets = vec![(host.display().to_string(), APPLE_VAULT_SOCKET.into())];
+        spec.published_sockets = vec![
+            (host.display().to_string(), APPLE_VAULT_SOCKET.into()),
+            (
+                vault_dial_socket(ctx).display().to_string(),
+                APPLE_VAULT_DIAL.into(),
+            ),
+        ];
     } else {
         rt.create_volume(&names::vault_sockets(), &labels("", "vault"))?;
     }
@@ -1643,6 +1655,12 @@ pub fn link_sockets(ctx: &Ctx, env: &str) -> LinkSockets {
 pub fn vault_socket(ctx: &Ctx) -> PathBuf {
     let data = Paths::of(names::instance()).map_or_else(|_| ctx.paths.data.clone(), |p| p.data);
     socket_dir(data.join("vault")).join("vault.sock")
+}
+
+/// Where the watcher opens the vault's links to dial private addresses on Apple, beside
+/// [`vault_socket`].
+pub fn vault_dial_socket(ctx: &Ctx) -> PathBuf {
+    vault_socket(ctx).with_file_name("dial.sock")
 }
 
 /// Create `dir` for an env's link sockets, only this user's: a folder someone else made or can

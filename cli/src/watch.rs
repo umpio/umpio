@@ -565,7 +565,7 @@ impl Watcher {
     }
 
     /// On Apple: join each running dev container's tun link to its gate, each running gate's
-    /// links to the vault, and its dials to private addresses to this Mac's.
+    /// links to the vault, and its dials to private addresses (and the vault's) to this Mac's.
     #[cfg(unix)]
     fn link(&mut self, t: &Tick) {
         let (ctx, running) = (t.ctx, t.running);
@@ -599,10 +599,12 @@ impl Watcher {
                 d.set_nets(&nets);
                 self.dial_gates = Some((gates.clone(), Instant::now()));
             }
-            let want: Vec<(String, PathBuf)> = gates
+            let mut want: Vec<(String, PathBuf)> = gates
                 .iter()
                 .map(|e| (e.clone(), env::link_sockets(ctx, e).dial))
                 .collect();
+            // The vault's mints through a company proxy; no env can be named so.
+            want.push(("the vault".into(), env::vault_dial_socket(ctx)));
             d.keep(&want);
         }
     }

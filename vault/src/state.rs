@@ -69,6 +69,8 @@ pub struct Vault {
     seq: AtomicU64,
     inner: Mutex<Inner>,
     tls: Arc<rustls::ClientConfig>,
+    /// How mints reach this machine and what only it reaches (Apple).
+    host: Arc<crate::upstream::HostReach>,
     /// SSH sessions bound on each env's agent connections.
     sessions: Mutex<agent::Sessions>,
     /// One mint at a time for each binding: requests that come meanwhile take its token.
@@ -94,9 +96,16 @@ impl Vault {
             seq: AtomicU64::new(0),
             inner: Mutex::default(),
             tls: Arc::new(tls),
+            host: Arc::default(),
             sessions: Mutex::default(),
             minting: Mutex::default(),
         }
+    }
+
+    /// The vault, its mints reaching this machine and what only it reaches as `host` says.
+    pub fn reaching(mut self, host: crate::upstream::HostReach) -> Self {
+        self.host = Arc::new(host);
+        self
     }
 
     pub fn emit(&self, mut ev: Event) {
@@ -398,6 +407,7 @@ impl Vault {
             roots: self.tls.clone(),
             upstream: entry.upstream.clone(),
             login,
+            host: self.host.clone(),
         })
     }
 

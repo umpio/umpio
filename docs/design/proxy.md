@@ -1,7 +1,8 @@
 # Egress through a company proxy
 
 A design note: what was decided and checked on 2026-12-18, and what is still open. Steps 1
-to 3 of [the first release](#the-first-release) are built on this branch; step 4 isn't.
+to 3 of [the first release](#the-first-release) are built on this branch, and so is step 4's
+dialing on Apple, while its measurement and `just e2e` are still to do.
 The marks say where a claim comes from: [V] read in this repo, [W] from the web, [I]
 inferred and still to check.
 
@@ -98,16 +99,18 @@ UI and the sandbox show alike, and setup says once which of B and C the machine 
 
 - **The runtimes hand the host's proxy to containers.** podman copies its own proxy variables
   into every container it starts (`http_proxy = true` in containers.conf by default), and
-  Docker's client does the same from `proxies` in `~/.docker/config.json` [W]. umpio already
-  sets all four names in the dev container to the gate [V `cli/src/env.rs`,
-  `static_dev_env`], so the sandbox is unaffected, but the gate, vault and tools containers
-  get them. So the gate and the vault take their proxy only from what umpio gives them, never
-  from their environment, and use no HTTP client that reads the variables itself.
-- **podman machine** copies the host's proxy variables into the VM as it starts, for its own
-  pulls. A change needs a restart, and a proxy on this machine's loopback is reached as
-  `host.containers.internal` [W [podman#12739](https://github.com/containers/podman/issues/12739),
-  [#22898](https://github.com/containers/podman/issues/22898)]. umpio starts the machine in
-  your environment, so a variable set in your shell reaches it [I].
+  Docker's client does the same from `proxies` in `~/.docker/config.json`, a login in the URL
+  included [W, and checked on Colima: `docker run` sets all ten names, and `-e NAME=` clears
+  each]. So umpio sets each of those names in every container it starts, empty where the
+  container sets none [V `cli/src/runtime.rs`, `env_args`], and the gate and the vault take
+  their proxy only from what umpio gives them, using no HTTP client that reads the variables.
+- **podman machine** copies the proxy variables of the process that starts it into the VM, for
+  its own pulls, and removes them when none are set. A change needs a restart, and a proxy on
+  this machine's loopback is reached as `host.containers.internal` [W podman's
+  `pkg/machine/proxyenv`, [podman#12739](https://github.com/containers/podman/issues/12739),
+  [#22898](https://github.com/containers/podman/issues/22898)]. umpio creates and starts the
+  machine with the company proxy as those variables, never its login, and a pull by a local
+  podman gets the same [V `cli/src/machine.rs`, `machine_command`].
 - **Docker Desktop** pulls through the proxy in its settings (Resources, Proxies), and ignores
   daemon.json's [W].
 - **Apple `container`** pulls through its image helper, which reads launchd's environment
@@ -116,8 +119,9 @@ UI and the sandbox show alike, and setup says once which of B and C the machine 
   [apple/container#2656](https://github.com/apple/container/issues/2656)].
 - **On Apple the gate can't reach a proxy on a VPN.** Its VM's NAT leaves only by the primary
   interface [V CLAUDE.md], so the gate dials such a proxy through `hostdial`, as it dials
-  `allow_private` addresses. That carries all of the env's egress over the watcher's links,
-  so its throughput needs measuring against a direct dial.
+  `allow_private` addresses. The vault's VM publishes a dial socket of its own for its mints
+  [V `vault/src/main.rs`, `cli/src/env.rs` `start_vault`]. That carries all of the env's
+  egress over the watcher's links, so its throughput needs measuring against a direct dial.
 
 ## Testing
 
@@ -290,9 +294,8 @@ All of it, on every runtime, built in this order:
    and keeps it as other secrets are kept) or none (`off`), as the gate's and `compile`'s
    errors already say; doctor's checks; the guides for each runtime's pulls and for px (PAC,
    NTLM, Kerberos).
-4. Apple through `hostdial`, measured, the vault's mints there included (its VM has no
-   `hostdial` yet, so it reaches neither a proxy on a VPN nor px on the Mac), and `just e2e`
-   with squid and mitmproxy.
+4. Apple through `hostdial`, the vault's mints there included, measured, and `just e2e` with
+   squid and mitmproxy.
 
 Left for when someone needs them, since each is a new key or a new URL scheme that leaves
 every existing file meaning what it did: HTTPS and SOCKS proxies, a failover list of proxies,

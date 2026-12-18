@@ -20,9 +20,10 @@ use tokio_rustls::TlsConnector;
 use zeroize::Zeroizing;
 
 use crate::body::Body;
-use crate::hostdial::HostDialError;
 use crate::resolve;
 use crate::state::State;
+use shared::host::default_gateway;
+use shared::hostdial::{HostDialError, OWN_ADDRESS};
 
 pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -453,9 +454,6 @@ fn vet(
     Ok(addrs)
 }
 
-/// What the host's dialer answers for one of the Mac's own addresses (`cli/src/hostdial.rs`).
-const OWN_ADDRESS: &str = "this Mac's own address";
-
 /// A name other than [`shared::THIS_MACHINE`] that resolved to this machine.
 fn on_this_machine(host: &str) -> DialError {
     DialError::Denied(DenyReason::Guard {
@@ -514,32 +512,8 @@ fn refused(ip: IpAddr, gateway: bool, allow_private: bool) -> bool {
 /// [`shared::THIS_MACHINE`]'s address from `UMPIO_HOST_GATEWAY`: an address, or `route`,
 /// the gate's default gateway.
 fn this_machine(at: &str) -> Result<IpAddr, DialError> {
-    if let Ok(ip) = at.parse() {
-        return Ok(ip);
-    }
-    let unknown = |why: &str| DialError::Failed(format!("this machine's address: {why}"));
-    if at != "route" {
-        return Err(unknown(&format!(
-            "{} is neither an address nor `route`",
-            shared::identity::vars::HOST_GATEWAY
-        )));
-    }
-    let table = std::fs::read_to_string("/proc/net/route").map_err(|e| unknown(&e.to_string()))?;
-    default_gateway(&table).ok_or_else(|| unknown("the gate has no default route"))
-}
-
-/// The gateway of the default route in a `/proc/net/route` table (addresses in hex, in the
-/// host's byte order: little-endian on the machines a gate runs on).
-fn default_gateway(table: &str) -> Option<IpAddr> {
-    table.lines().skip(1).find_map(|line| {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        let (dest, gw) = (f.get(1)?, f.get(2)?);
-        if *dest != "00000000" {
-            return None;
-        }
-        let n = u32::from_str_radix(gw, 16).ok().filter(|n| *n != 0)?;
-        Some(IpAddr::V4(std::net::Ipv4Addr::from(n.swap_bytes())))
-    })
+    shared::host::this_machine(at)
+        .map_err(|why| DialError::Failed(format!("this machine's address: {why}")))
 }
 
 /// What a connect that timed out may mean, by what the gate knows of the address.

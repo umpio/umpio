@@ -13,6 +13,8 @@ pub mod forges;
 pub mod frame;
 pub mod glob;
 pub mod host;
+#[cfg(all(unix, feature = "dial"))]
+pub mod hostdial;
 pub mod identity;
 pub mod ignore;
 pub mod live;

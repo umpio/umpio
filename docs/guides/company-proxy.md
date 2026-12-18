@@ -61,10 +61,11 @@ machine, so umpio's proxy is:
 umpio proxy set http://localhost:3128
 ```
 
-On macOS and Windows, envs reach px on `localhost`. On Linux, as with any
-[server on this machine](servers.md), px has to listen on an address the containers reach
-(`--listen` with this machine's address), and `--allow` should name only the containers'
-network, because every client px serves goes out as you.
+With umpio's VM (podman) and Docker Desktop, envs reach px on `localhost`. On Linux and with
+Apple's `container`, envs reach this machine at its address on the containers' network, so px
+listens there as well as on `localhost`, where setup and doctor try it
+(`--listen=127.0.0.1,<that address>`). Then `--allow` should name only that network, because
+px sends every client's requests out as you.
 
 ## Image pulls
 
