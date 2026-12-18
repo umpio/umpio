@@ -707,6 +707,8 @@ fn finish(
             bail!("umpio's images are missing and this binary pins none; install a release build");
         }
     }
+    let baseline = crate::baseline::load()?;
+    let proxy = crate::proxy::setup_step(o.yes, &mut global, &baseline)?;
     #[cfg(target_os = "macos")]
     let roots = mac_roots(&o, &paths, &mut global)?;
     #[cfg(not(target_os = "macos"))]
@@ -730,6 +732,9 @@ fn finish(
     let mut rows = vec![("runtime", runtime_line(&ctx.rt))];
     if let Some(other) = other {
         rows.push(("change it", other));
+    }
+    if let Some(proxy) = proxy {
+        rows.push(("proxy", proxy));
     }
     if let Some(roots) = roots {
         rows.push(("CAs", roots));
@@ -1064,6 +1069,18 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         }
     }
     let baseline = baseline.unwrap_or_default();
+    let (proxy_ok, proxy_lines) = crate::proxy::doctor_lines(&ctx.global, &baseline);
+    ok &= proxy_ok;
+    for line in proxy_lines {
+        out.say(line);
+    }
+    let proxied = crate::compile::proxy_route(
+        baseline.proxy.as_ref(),
+        ctx.global.proxy.as_ref(),
+        &mut Vec::new(),
+    )
+    .ok()
+    .flatten();
     // What luoto 0.7 copied of shared folders: nothing reads it since shares are live.
     if let Ok(root) = crate::shares::old_root() {
         let mine = root.join(crate::names::instance());
@@ -1190,8 +1207,18 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         out.say(hint.into());
     }
     if network && let Some((passed, line)) = network_check(ctx) {
-        ok &= passed;
-        out.say(line);
+        // Behind a company proxy nothing leads out directly; envs go through the proxy.
+        match &proxied {
+            Some(p) if !passed => out.say(format!(
+                "network: containers reach nothing directly, as behind a company proxy; envs \
+                 go through {}",
+                p.authority()
+            )),
+            _ => {
+                ok &= passed;
+                out.say(line);
+            }
+        }
     }
     for line in crate::progress::wait("measuring disk use", || crate::disk::doctor_lines(ctx)) {
         out.say(line);

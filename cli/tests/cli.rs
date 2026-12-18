@@ -2722,6 +2722,43 @@ fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
 }
 
 #[test]
+fn doctor_says_when_this_machines_proxy_isnt_the_one_envs_use() {
+    let h = Home::new();
+    // Lowercase first, as curl reads them: whatever this machine's shell sets loses to these.
+    let vars = [
+        ("https_proxy", "http://jdoe:pw@proxy.corp.example:8080"),
+        ("no_proxy", ".corp.example,localhost"),
+    ];
+    let doctor = |vars: &[(&str, &str)]| flat(&h.run_with(&["doctor"], vars).stdout);
+    let said = doctor(&vars);
+    for says in [
+        "proxy: none, envs dial directly",
+        "proxy: this machine's traffic goes through http://proxy.corp.example:8080 \
+         (HTTPS_PROXY), and envs' doesn't; `umpio setup` offers it",
+    ] {
+        assert!(said.contains(says), "{says}: {said}");
+    }
+    assert!(!said.contains("jdoe") && !said.contains(":pw@"), "{said}");
+
+    h.ok(&["proxy", "set", "http://Proxy.corp.example:8080"]);
+    let said = doctor(&vars);
+    assert!(
+        said.contains("proxy: proxy.corp.example:8080 (config.toml)"),
+        "{said}"
+    );
+    assert!(!said.contains("this machine's"), "{said}");
+    h.ok(&["proxy", "set", "http://localhost:3128"]);
+    let said = doctor(&vars);
+    assert!(
+        said.contains(
+            "this machine's own is http://proxy.corp.example:8080 (HTTPS_PROXY), not the one \
+             envs use; `umpio proxy set http://proxy.corp.example:8080`"
+        ),
+        "{said}"
+    );
+}
+
+#[test]
 fn the_baselines_proxy_wins_and_status_says_what_of_config_tomls_is_left_out() {
     let h = Home::new();
     h.write_env("web", ENV);

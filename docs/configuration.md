@@ -370,7 +370,9 @@ Where the network lets nothing out but the company's HTTP proxy, the gate and th
 through it. The sandbox doesn't change: its proxy is still the gate, which applies the policy
 first, so a request the policy denies never reaches the company proxy. The proxy is this
 machine's, so it lives in `config.toml` for every env, and `umpio proxy set` and
-`umpio proxy login` write it.
+`umpio proxy login` write it. `umpio setup` offers the proxy this machine uses, as its proxy
+variables, macOS's network settings or Windows's Internet Settings name it, and
+`umpio doctor` says when that proxy and the one envs use differ.
 
 ```toml
 # config.toml

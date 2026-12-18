@@ -13,6 +13,207 @@ use crate::env::Ctx;
 use crate::paths::Paths;
 use crate::text::display;
 
+pub mod detect;
+
+/// The guide to the company proxy: each runtime's pulls, and px for a PAC file, NTLM or
+/// Kerberos.
+pub const GUIDE: &str = "https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md";
+
+/// Setup's proxy step: the baseline's named, config.toml's kept, or the one this machine uses
+/// offered and written on a yes (never under `yes` or without a terminal, which print the
+/// command instead). The summary's row.
+pub fn setup_step(
+    yes: bool,
+    global: &mut GlobalConfig,
+    baseline: &Baseline,
+) -> Result<Option<String>> {
+    let system = crate::progress::wait("looking for this machine's proxy", detect::system);
+    if let Some(pac) = &system.pac {
+        println!();
+        out_text!(
+            "{}",
+            crate::text::wrap(&pac_line(pac), "", crate::text::columns())
+        );
+    }
+    if let Some(at) = required(baseline)? {
+        return Ok(Some(format!("{at}, the organization baseline's")));
+    }
+    if let Some(url) = global.proxy.as_ref().and_then(|p| p.url.clone()) {
+        if let Some(line) = system.proxy.as_ref().and_then(|f| differs(f, Some(&url))) {
+            println!();
+            out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
+        }
+        return Ok(Some(format!(
+            "{}; umpio proxy changes it",
+            authority_of(&url)
+        )));
+    }
+    let Some(found) = system.proxy else {
+        return Ok(None);
+    };
+    if yes || !crate::prompt::interactive() {
+        let line = format!(
+            "this machine sends its traffic through the proxy {} ({}): `umpio setup` on a \
+             terminal offers it to every env, with what goes direct",
+            display(&found.url),
+            found.from
+        );
+        println!();
+        out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
+        return Ok(None);
+    }
+    let direct = if found.no_proxy.is_empty() {
+        String::new()
+    } else {
+        format!(", and direct to {}", display(&found.no_proxy.join(", ")))
+    };
+    let line = format!(
+        "This machine sends its traffic through the proxy {} ({}){direct}. Where the network \
+         lets nothing else out, envs reach nothing without it; through it, the gate and the vault \
+         dial the proxy, and the sandbox doesn't change.",
+        display(&found.url),
+        found.from
+    );
+    println!();
+    out_text!("{}", crate::text::wrap(&line, "", crate::text::columns()));
+    let picked = crate::wizard::ask_menu(crate::wizard::Question {
+        text: "Send envs through it?".into(),
+        rows: vec![
+            (
+                true,
+                "Through it".into(),
+                "as this machine's own traffic goes".into(),
+            ),
+            (
+                false,
+                "Not now".into(),
+                "envs dial directly; `umpio proxy set` changes it".into(),
+            ),
+        ],
+        at: 0,
+        help: crate::prompt::menu_help("later"),
+    })?;
+    if picked != Some(true) {
+        return Ok(None);
+    }
+    let login = global.proxy.take().and_then(|p| p.login);
+    global.proxy = Some(Proxy {
+        url: Some(found.url.clone()),
+        no_proxy: found.no_proxy.clone(),
+        login,
+        ..Default::default()
+    });
+    if found.had_login {
+        out!("its login stays out of config.toml: `umpio proxy login` sets it");
+    }
+    if resolves_here() == Some(false) {
+        out!(
+            "public names don't resolve on this machine, so the proxy alone decides where each \
+             leads; a rule for a wildcard carries that risk"
+        );
+    }
+    Ok(Some(format!(
+        "{}; umpio proxy changes it",
+        authority_of(&found.url)
+    )))
+}
+
+/// Doctor's lines: the proxy envs use and where it is set, this machine's own when it differs,
+/// and a PAC file. Whether they pass: a `[proxy]` that doesn't compile fails.
+pub fn doctor_lines(global: &GlobalConfig, baseline: &Baseline) -> (bool, Vec<String>) {
+    let system = detect::system();
+    let own = global.proxy.as_ref();
+    let mut lines = Vec::new();
+    let route = match crate::compile::proxy_route(baseline.proxy.as_ref(), own, &mut Vec::new()) {
+        Ok(r) => r,
+        Err(e) => return (false, vec![format!("proxy: {e:#}")]),
+    };
+    let ours = match (&route, &baseline.proxy) {
+        (Some(p), Some(_)) => {
+            lines.push(format!(
+                "proxy: {}, the organization baseline's",
+                p.authority()
+            ));
+            None
+        }
+        (Some(p), None) => {
+            lines.push(format!("proxy: {} (config.toml)", p.authority()));
+            own.and_then(|o| o.url.clone())
+        }
+        (None, _) => {
+            lines.push("proxy: none, envs dial directly".into());
+            None
+        }
+    };
+    if baseline.proxy.is_none()
+        && let Some(line) = system
+            .proxy
+            .as_ref()
+            .and_then(|f| differs(f, ours.as_ref()))
+    {
+        lines.push(format!("proxy: {line}"));
+    }
+    if let Some(pac) = &system.pac {
+        lines.push(format!("proxy: {}", pac_line(pac)));
+    }
+    (true, lines)
+}
+
+/// The line for this machine's proxy where envs use `ours` and it is another; `None` where
+/// they agree.
+fn differs(found: &detect::Found, ours: Option<&String>) -> Option<String> {
+    let same = |a: &str, b: &str| {
+        parse_url(a)
+            .ok()
+            .is_some_and(|x| parse_url(b).ok() == Some(x))
+    };
+    match ours {
+        Some(url) if same(url, &found.url) => None,
+        Some(_) => Some(format!(
+            "this machine's own is {} ({}), not the one envs use; `umpio proxy set {}` sends \
+             them through it",
+            display(&found.url),
+            found.from,
+            display(&found.url)
+        )),
+        None => Some(format!(
+            "this machine's traffic goes through {} ({}), and envs' doesn't; `umpio setup` \
+             offers it",
+            display(&found.url),
+            found.from
+        )),
+    }
+}
+
+/// The line for a PAC file that picks this machine's proxy.
+fn pac_line(pac: &str) -> String {
+    format!(
+        "this machine picks its proxy with a PAC file ({}), which umpio doesn't run: px, a \
+         helper on this machine, runs it and can be the proxy envs use ({GUIDE})",
+        display(pac)
+    )
+}
+
+/// `host:port` of a proxy URL, or the URL where it is none.
+fn authority_of(url: &str) -> String {
+    parse_url(url).map_or_else(|_| display(url), |(h, p)| shared::proxy::authority(&h, p))
+}
+
+/// Whether a public name resolves on this machine, within a few seconds; `None` when the
+/// lookup took longer.
+fn resolves_here() -> Option<bool> {
+    use std::net::ToSocketAddrs;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(
+            ("example.com", 443)
+                .to_socket_addrs()
+                .is_ok_and(|mut a| a.next().is_some()),
+        );
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(3)).ok()
+}
+
 /// What `umpio proxy set` writes.
 pub struct SetOpts {
     pub url: Option<String>,
@@ -359,5 +560,35 @@ fn apply(paths: Paths, global: GlobalConfig) -> String {
         LATER.into()
     } else {
         format!("now in {}, and in other envs as they start", now.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::detect::Found;
+    use super::*;
+
+    fn found(no_proxy: &[&str]) -> Found {
+        Found {
+            from: "HTTPS_PROXY".into(),
+            url: "http://proxy.corp.example:8080".into(),
+            no_proxy: no_proxy.iter().map(|e| e.to_string()).collect(),
+            had_login: false,
+        }
+    }
+
+    #[test]
+    fn the_same_proxy_written_otherwise_is_no_difference() {
+        let f = found(&[]);
+        for same in [
+            "http://PROXY.corp.example:8080",
+            "http://proxy.corp.example:8080/",
+        ] {
+            assert_eq!(differs(&f, Some(&same.to_string())), None, "{same}");
+        }
+        let other = differs(&f, Some(&"http://localhost:3128".to_string())).unwrap();
+        assert!(other.starts_with("this machine's own is"), "{other}");
+        let none = differs(&f, None).unwrap();
+        assert!(none.contains("and envs' doesn't"), "{none}");
     }
 }
