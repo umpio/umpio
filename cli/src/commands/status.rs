@@ -312,6 +312,24 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
         rows.push(("CA", n));
     }
     let plan = e.plan();
+    let proxy = plan
+        .as_ref()
+        .ok()
+        .and_then(|p| p.compiled.policy.upstream_proxy.as_ref());
+    j.insert(
+        "proxy".into(),
+        proxy.map(|p| p.authority().into()).unwrap_or_default(),
+    );
+    // The baseline's row names its own.
+    if let Some(p) = proxy.filter(|_| baseline.proxy.is_none()) {
+        rows.push((
+            "proxy",
+            format!(
+                "through {} but what goes direct (`umpio proxy` shows it)",
+                p.authority()
+            ),
+        ));
+    }
     if dev == "running" {
         let published = plan.as_ref().map_or(&f.ports, |p| &p.cfg.ports);
         let p = ports::of_env(&ctx.paths, name, published, gate == "running");

@@ -577,6 +577,14 @@ pub(super) enum Cmd {
         #[command(subcommand)]
         action: Option<VaultCmd>,
     },
+    /// Show, set or remove the company proxy every env's egress goes through.
+    ///
+    /// This machine's, for every env (config.toml's `[proxy]`); an organization baseline may
+    /// set it instead. Targets on this machine and private addresses go direct.
+    Proxy {
+        #[command(subcommand)]
+        action: Option<ProxyCmd>,
+    },
     /// Internal: stdio transport for SSH (`ProxyCommand umpio ssh-proxy <env>`).
     #[command(hide = true)]
     SshProxy {
@@ -637,6 +645,50 @@ pub(super) enum AgentCmd {
         /// The agent (`umpio agent list` lists the env's).
         #[arg(value_name = "AGENT", add = ArgValueCandidates::new(complete::agents))]
         agent: String,
+    },
+}
+
+#[derive(Subcommand)]
+pub(super) enum ProxyCmd {
+    /// Send every env through a proxy: `umpio proxy set http://proxy.corp.example:8080`.
+    ///
+    /// Replaces what config.toml says of it, its login kept. Under the organization baseline's
+    /// proxy, no URL: `--private-via-proxy` and `--by-address` add to it.
+    Set {
+        /// http://<host>:<port>; `localhost` for a helper on this machine, such as px.
+        #[arg(value_name = "URL")]
+        url: Option<String>,
+        /// Targets that go direct (repeatable, or comma-separated): a host, `*.corp.example`,
+        /// an address or a CIDR.
+        #[arg(long = "no-proxy", value_name = "TARGET", value_delimiter = ',')]
+        no_proxy: Vec<String>,
+        /// Private targets (a rule with private access allows them) that go through the proxy
+        /// instead of direct (repeatable, or comma-separated).
+        #[arg(
+            long = "private-via-proxy",
+            value_name = "TARGET",
+            value_delimiter = ','
+        )]
+        private_via_proxy: Vec<String>,
+        /// Ask the proxy for the address the gate checked, never the name, for a proxy that
+        /// takes addresses: a name must then resolve here.
+        #[arg(long)]
+        by_address: bool,
+    },
+    /// Set the login the proxy asks for (Basic): your user name and where its password is kept.
+    Login {
+        /// Your user name at the proxy (asked on a terminal).
+        #[arg(long, value_name = "NAME")]
+        username: Option<String>,
+        /// Where the password is kept (`op://…`, `keyring:…`, `env:NAME`); asked on a terminal.
+        #[arg(long, value_name = "REF")]
+        password: Option<String>,
+    },
+    /// Stop sending envs through the proxy config.toml names; its login is kept.
+    Off {
+        /// Remove the login too.
+        #[arg(long)]
+        login: bool,
     },
 }
 

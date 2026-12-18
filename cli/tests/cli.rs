@@ -2604,6 +2604,124 @@ fn a_company_proxy_is_config_tomls_and_one_it_cant_use_is_refused_naming_the_fix
 }
 
 #[test]
+fn umpio_proxy_shows_sets_logs_in_and_turns_off_the_company_proxy() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let config = || std::fs::read_to_string(&global).unwrap();
+    let said = |args: &[&str]| flat(&h.ok(args).all());
+
+    assert!(said(&["proxy"]).contains("none: envs reach their upstreams directly"));
+    let set = said(&[
+        "proxy",
+        "set",
+        "http://Proxy.Corp.Example:8080",
+        "--no-proxy",
+        "*.corp.example,10.0.0.0/8",
+        "--by-address",
+    ]);
+    for says in [
+        "proxy proxy.corp.example:8080 (config.toml)",
+        "goes direct *.corp.example, 10.0.0.0/8, this machine and private addresses",
+        "dialed by the address the gate checked",
+        "applies as each env starts",
+    ] {
+        assert!(set.contains(says), "{says}: {set}");
+    }
+    assert!(config().contains("by_address = true"), "{}", config());
+    let status = flat(&h.ok(&["status", "-e", "web"]).all());
+    assert!(
+        status.contains("proxy through proxy.corp.example:8080 but what goes direct"),
+        "{status}"
+    );
+
+    // A login: its password a ref, never on the command line as itself.
+    let login = said(&[
+        "proxy",
+        "login",
+        "--username",
+        "alice",
+        "--password",
+        "env:PROXY_PW",
+    ]);
+    assert!(login.contains("user alice"), "{login}");
+    let out = h.run(&["proxy", "login", "--username", "alice"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("`umpio proxy login --username <name> --password <REF>`"),
+        "{}",
+        out.stderr
+    );
+    for (args, says) in [
+        (
+            &["proxy", "set", "https://proxy:8443"][..],
+            "over http:// only",
+        ),
+        (
+            &[
+                "proxy",
+                "set",
+                "http://proxy:8080",
+                "--no-proxy",
+                ".corp.example",
+            ][..],
+            "`--no-proxy` `.corp.example`: write",
+        ),
+        (
+            &["proxy", "set"][..],
+            "`umpio proxy set http://<host>:<port>`",
+        ),
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(flat(&out.stderr).contains(says), "{says}: {}", out.stderr);
+    }
+
+    // A wildcard behind a proxy that resolves names carries a risk; by address it doesn't.
+    h.ok(&["proxy", "set", "http://proxy.corp.example:8080"]);
+    assert!(config().contains("username = \"alice\""), "{}", config());
+    let out = h.run(&["allow", "-e", "web", "*.example.app"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.all()).contains("behind the company proxy, the names *.example.app covers"),
+        "{}",
+        out.all()
+    );
+
+    let off = said(&["proxy", "off"]);
+    assert!(off.contains("alice, kept for when a proxy is set"), "{off}");
+    assert!(!config().contains("url"), "{}", config());
+    assert!(config().contains("username = \"alice\""), "{}", config());
+    h.ok(&["proxy", "off", "--login"]);
+    assert!(!config().contains("[proxy]"), "{}", config());
+
+    // Under the baseline's proxy, config.toml adds to it and replaces nothing.
+    std::fs::write(
+        h.dir.path().join("umpio/baseline.toml"),
+        "[proxy]\nurl = \"http://proxy.corp.example:8080\"\n",
+    )
+    .unwrap();
+    for args in [
+        &["proxy", "set", "http://localhost:3128"][..],
+        &["proxy", "set", "--no-proxy", "*.lab.example"][..],
+    ] {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{args:?}: {}", out.all());
+        assert!(
+            flat(&out.stderr).contains("organization baseline"),
+            "{}",
+            out.stderr
+        );
+    }
+    let set = said(&["proxy", "set", "--private-via-proxy", "*.dmz.example"]);
+    assert!(
+        set.contains("proxy.corp.example:8080 (the organization baseline,"),
+        "{set}"
+    );
+    assert!(set.contains("private via it *.dmz.example"), "{set}");
+}
+
+#[test]
 fn the_baselines_proxy_wins_and_status_says_what_of_config_tomls_is_left_out() {
     let h = Home::new();
     h.write_env("web", ENV);

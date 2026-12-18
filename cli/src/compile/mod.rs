@@ -38,6 +38,7 @@ use git::compile_git;
 use github::compile_github;
 use providers::{compile_custom, compile_provider};
 use proxy::compile_proxy;
+pub(crate) use proxy::{check_username, effective as proxy_route};
 use servers::{check_custom_credentials, check_server_tokens, compile_servers};
 use ssh::{GITHUB_SSH_REMOTES, compile_ssh};
 

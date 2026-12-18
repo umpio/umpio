@@ -213,8 +213,9 @@ pub fn diff(old: &ProjectConfig, new: &ProjectConfig) -> Vec<String> {
     out
 }
 
-/// The credentials of yours that the rules `new` adds over `old` would carry (`policy` is the
-/// env's), one line each below the diff.
+/// The credentials of yours that the rules `new` adds over `old` would carry, and the names
+/// the company proxy would resolve for them (`policy` is the env's), one line each below the
+/// diff.
 pub(super) fn credentials_reached(
     policy: &Policy,
     old: &ProjectConfig,
@@ -222,7 +223,11 @@ pub(super) fn credentials_reached(
 ) -> Vec<String> {
     let mut out = Vec::new();
     for r in new.allow.iter().filter(|r| !old.allow.contains(r)) {
-        for why in policy.credentials_reached(r) {
+        for why in policy
+            .credentials_reached(r)
+            .into_iter()
+            .chain(policy.proxied_names(r))
+        {
             out.push(format!("! {:<8} {}: {why}", "allow", display(&r.host)));
         }
     }

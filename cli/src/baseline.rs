@@ -129,9 +129,12 @@ fn read(path: &Path, text: &str) -> std::result::Result<Baseline, String> {
     if let Some(p) = &b.proxy {
         check_proxy(p)?;
     }
-    if let Some(f) = b.cas.iter().find(|f| !Path::new(f).is_absolute()) {
+    // From the root: a file read relative to whoever runs umpio would differ per user. A
+    // Windows path without its drive counts, as the docs' examples are tested there too.
+    if let Some(f) = b.cas.iter().find(|f| !Path::new(f).has_root()) {
         return Err(format!(
-            "cas: `{f}` is a path from a folder; a CA file of this machine's is named whole"
+            "cas: `{}` is a path from a folder; a CA file of this machine's is named whole",
+            crate::text::display(f)
         ));
     }
     Ok(Baseline {

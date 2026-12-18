@@ -151,6 +151,14 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   for every host, into `Policy::upstream_cas` (exact, wildcard or `*` keys; the gate verifies
   with the most specific match, which holds every key covering it) and the dev container's
   store (`env/cas`, which init.sh installs). A `umpio.toml` only asks (`[needs.ca]`).
+- `proxy.rs` (`umpio proxy`) owns config.toml's `[proxy]`, the company proxy the gate and the
+  vault dial through (`shared::proxy` routes and speaks CONNECT); `compile/proxy.rs` makes the
+  policy's `upstream_proxy`, under the baseline's `[proxy]`, a requirement to which config.toml
+  adds only its login, `private_via_proxy` and `by_address = true`. Only this machine's files
+  name a proxy. The sandbox's proxy stays the gate, so the policy runs before any dial; this
+  machine and private targets go direct unless `private_via_proxy` names them, `no_proxy` wins,
+  and a refusal never falls back to a direct dial. The login's password is the vault's `proxy`
+  binding, sent to the proxy alone.
 - `needs.rs` owns its `[needs]`: one `Need` variant per kind, with its check, review line,
   snippet and question in one `impl`. What the team knows of a need is a table named as it
   (`[needs.azure]`, `[needs.custom.<name>]`), offered first; the answer goes in the
@@ -420,10 +428,11 @@ to one of these changes the test named for it, on purpose, and this list with it
   as a rule (`push.rs`). Never a CA, never private access it didn't ask for. A
   `umpio.toml` or an install applies without a question, so `RuleOrigin::Sandbox` is
   stricter. The gate's 403 names the request that works (`respond::fix`).
-- **Risk is decided once:** `validate_rule`, the organization baseline and
-  `Policy::credentials_reached`, through `rules::risks`. `umpio approve`, the UI
-  (`rules::approval_risks`) and the sandbox's own output (`risks_said`) show that list and add
-  none of their own; a baseline refusal names the narrowing it allows (`--host`, `--inspect`).
+- **Risk is decided once:** `validate_rule`, the organization baseline,
+  `Policy::credentials_reached` and `Policy::proxied_names`, through `rules::risks`.
+  `umpio approve`, the UI (`rules::approval_risks`) and the sandbox's own output
+  (`risks_said`) show that list and add none of their own; a baseline refusal names the
+  narrowing it allows (`--host`, `--inspect`).
 - **Less, never more:** an approval may narrow to read, methods, paths, one host of a
   wildcard or range, or a tunnel inspected (`Narrowing`, `AccessRequest::grant`), and nothing
   wider. The UI offers each, with the hosts the env tried, and shows the `umpio approve`

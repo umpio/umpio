@@ -18,10 +18,32 @@ const LOGIN: &str = "`umpio proxy login` sets it anew";
 /// What removes config.toml's routing, its login kept.
 const OFF: &str = "`umpio proxy off` removes it";
 
-/// The proxy every dial goes through: the baseline's (`required`) with what config.toml's
-/// (`own`) may add, or config.toml's alone.
+/// [`effective`], its login's password bound for the vault.
 pub(super) fn compile_proxy(
     b: &mut Builder,
+    required: Option<&Proxy>,
+    own: Option<&Proxy>,
+    left_out: &mut Vec<String>,
+) -> Result<Option<UpstreamProxy>> {
+    let proxy = effective(required, own, left_out)?;
+    if proxy.as_ref().is_some_and(|p| p.username.is_some())
+        && let Some(login) = own.and_then(|o| o.login.as_ref())
+    {
+        b.bind(
+            PROXY_BINDING,
+            BindingSpec::Static {
+                secret_ref: login.password.clone(),
+            },
+            Origin::Proxy,
+        );
+    }
+    Ok(proxy)
+}
+
+/// The proxy every dial goes through: the baseline's (`required`) with what config.toml's
+/// (`own`) may add, or config.toml's alone; none where neither names a url (a login kept for
+/// when one does). What of config.toml's the baseline leaves out goes in `left_out`.
+pub(crate) fn effective(
     required: Option<&Proxy>,
     own: Option<&Proxy>,
     left_out: &mut Vec<String>,
@@ -34,13 +56,7 @@ pub(super) fn compile_proxy(
     let mut proxy = match required {
         Some(required) => under_baseline(required, own, left_out)?,
         None => {
-            let Some(own) = own else {
-                return Ok(None);
-            };
-            let Some(url) = &own.url else {
-                b.warnings.push(format!(
-                    "config.toml's [proxy] names no url, so no env goes through a proxy; {SET}"
-                ));
+            let Some((own, url)) = own.and_then(|o| Some((o, o.url.as_ref()?))) else {
                 return Ok(None);
             };
             let (host, port) = parse_url(url).map_err(|e| anyhow!("[proxy] url: {e}; {SET}"))?;
@@ -60,7 +76,7 @@ pub(super) fn compile_proxy(
         }
         proxy.by_address |= own.by_address == Some(true);
         if let Some(login) = &own.login {
-            proxy.username = Some(bind_login(b, login)?);
+            proxy.username = Some(check_login(login)?);
         }
     }
     Ok(Some(proxy))
@@ -129,21 +145,20 @@ fn under_baseline(
     })
 }
 
-/// Bind the login's password for the vault: the login's username.
-fn bind_login(b: &mut Builder, login: &ProxyLogin) -> Result<String> {
-    let user = login.username.trim();
-    if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
-        bail!("[proxy] login: the username is a name without `:` (Basic login); {LOGIN}");
-    }
+/// The login's username, once it and its password's ref are ones the gate can use.
+pub(crate) fn check_login(login: &ProxyLogin) -> Result<String> {
+    let user = check_username(&login.username).map_err(|e| anyhow!("[proxy] login: {e}"))?;
     crate::secrets::check_ref(&login.password)
         .map_err(|e| anyhow!("[proxy] login password: {e}; {LOGIN}"))?;
-    b.bind(
-        PROXY_BINDING,
-        BindingSpec::Static {
-            secret_ref: login.password.clone(),
-        },
-        Origin::Proxy,
-    );
+    Ok(user)
+}
+
+/// A Basic login's username, or why it can't be one.
+pub(crate) fn check_username(name: &str) -> Result<String> {
+    let user = name.trim();
+    if user.is_empty() || user.contains(':') || user.chars().any(char::is_control) {
+        bail!("the username is a name without `:` (Basic login); {LOGIN}");
+    }
     Ok(user.to_string())
 }
 
@@ -219,21 +234,15 @@ login = { username = "jdoe", password = "keyring:umpio/proxy" }
     }
 
     #[test]
-    fn a_login_without_a_url_or_baseline_goes_nowhere_and_says_so() {
+    fn a_login_without_a_url_or_baseline_is_kept_for_one_and_goes_nowhere() {
         let c = compiled(
             "[proxy]\nlogin = { username = \"jdoe\", password = \"keyring:umpio/proxy\" }\n",
         )
         .unwrap();
         assert!(c.policy.upstream_proxy.is_none());
         assert!(!c.bindings.contains_key(shared::proxy::PROXY_BINDING));
-        assert!(
-            c.warnings
-                .iter()
-                .any(|w| w.starts_with("config.toml's [proxy] names no url")
-                    && w.ends_with("`umpio proxy set <url>` writes it anew")),
-            "{:?}",
-            c.warnings
-        );
+        assert!(!c.vault_refs().contains("keyring:umpio/proxy"));
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
     }
 
     #[test]

@@ -1105,6 +1105,23 @@ impl Policy {
         out
     }
 
+    /// Why `rule` reaches further behind the company proxy, if it does: the proxy resolves a
+    /// wildcard's names itself and dials whatever someone else's DNS points them at, this
+    /// machine's network included, where the gate's own lookup can't answer or sees otherwise
+    /// (`docs/design/proxy.md`). Not under `by_address`, nor where `no_proxy` sends its names
+    /// direct.
+    pub fn proxied_names(&self, rule: &Rule) -> Option<String> {
+        let p = self.upstream_proxy.as_ref()?;
+        let host = rule.host.trim().to_ascii_lowercase();
+        if p.by_address || !host.contains('*') || p.direct_by_name(&host) {
+            return None;
+        }
+        Some(format!(
+            "behind the company proxy, the names {host} covers reach whatever they point at, \
+             your network included"
+        ))
+    }
+
     /// The explicit deny that refuses all of `host`, every method and path: no rule or
     /// approved request can open it.
     pub fn wholly_denied(&self, host: &str) -> Option<&DenyRule> {
@@ -2225,6 +2242,36 @@ mod tests {
             .len()
         };
         assert_eq!((at(None), at(Some(443)), at(Some(8443))), (1, 1, 0));
+    }
+
+    #[test]
+    fn a_wildcard_behind_a_proxy_that_resolves_names_says_so() {
+        let mut p = policy();
+        let rule = |host: &str| Rule {
+            host: host.into(),
+            ..Default::default()
+        };
+        assert_eq!(p.proxied_names(&rule("*.example.app")), None);
+        p.upstream_proxy = Some(crate::proxy::UpstreamProxy {
+            host: "proxy.corp.example".into(),
+            port: 8080,
+            no_proxy: vec!["*.corp.example".into()],
+            ..Default::default()
+        });
+        assert_eq!(
+            p.proxied_names(&rule("*.Example.app")).as_deref(),
+            Some(
+                "behind the company proxy, the names *.example.app covers reach whatever they \
+                 point at, your network included"
+            )
+        );
+        assert!(p.proxied_names(&rule("*")).is_some());
+        // An exact host, names that go direct, and a proxy dialed by address carry none.
+        for host in ["api.example.app", "*.corp.example", "*.dev.corp.example"] {
+            assert_eq!(p.proxied_names(&rule(host)), None, "{host}");
+        }
+        p.upstream_proxy.as_mut().unwrap().by_address = true;
+        assert_eq!(p.proxied_names(&rule("*.example.app")), None);
     }
 
     #[test]
