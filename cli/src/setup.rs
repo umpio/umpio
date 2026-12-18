@@ -709,8 +709,9 @@ fn finish(
     }
     let baseline = crate::baseline::load()?;
     let proxy = crate::proxy::setup_step(o.yes, &mut global, &baseline)?;
+    let proxy_ca = crate::proxy::setup_probe(o.yes, &paths, &mut global, &baseline)?;
     #[cfg(target_os = "macos")]
-    let roots = mac_roots(&o, &paths, &mut global)?;
+    let roots = mac_roots(&o, &paths, &mut global, &baseline)?;
     #[cfg(not(target_os = "macos"))]
     let roots: Option<String> = None;
     config::save_global(&paths, &global)?;
@@ -736,6 +737,9 @@ fn finish(
     if let Some(proxy) = proxy {
         rows.push(("proxy", proxy));
     }
+    if let Some(ca) = proxy_ca {
+        rows.push(("proxy CA", ca));
+    }
     if let Some(roots) = roots {
         rows.push(("CAs", roots));
     }
@@ -745,19 +749,29 @@ fn finish(
 
 /// The root CAs this Mac trusts beyond the public ones (a company's, which a network that
 /// inspects TLS needs for every upstream), offered for every env: written to a file of the CLI's
-/// that config.toml's `cas` names, which later setups keep in step with the Mac. Its summary
-/// row, once trusted.
+/// that config.toml's `cas` names, which later setups keep in step with the Mac. Those another
+/// file of `cas` holds (the company proxy's) are left to it. Its summary row, once trusted.
 #[cfg(target_os = "macos")]
 fn mac_roots(
     o: &SetupOpts,
     paths: &Paths,
     global: &mut config::GlobalConfig,
+    baseline: &crate::baseline::Baseline,
 ) -> Result<Option<String>> {
-    let roots = crate::progress::wait(
+    let file = paths.config.join("cas").join("mac.pem");
+    let elsewhere: std::collections::BTreeSet<String> =
+        crate::proxy::probe::cas_files(global, baseline)
+            .into_iter()
+            .filter(|(f, _)| crate::workspace::expand(f) != file)
+            .flat_map(|(_, certs)| certs.into_iter().map(|c| c.sha256))
+            .collect();
+    let roots: Vec<crate::trust::Cert> = crate::progress::wait(
         "looking for root CAs your Mac adds",
         crate::trust::mac_roots,
-    );
-    let file = paths.config.join("cas").join("mac.pem");
+    )
+    .into_iter()
+    .filter(|c| !elsewhere.contains(&c.sha256))
+    .collect();
     let named = file.display().to_string();
     let listed = global
         .cas
@@ -1219,6 +1233,14 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 out.say(line);
             }
         }
+    }
+    if network && let Some(p) = &proxied {
+        let met = crate::progress::wait("trying a tunnel through the company proxy", || {
+            crate::proxy::probe::probe(p, &ctx.global, &baseline)
+        });
+        let (passed, line) = crate::proxy::probe::said(&p.authority(), &met);
+        ok &= passed;
+        out.say(format!("proxy: {line}"));
     }
     for line in crate::progress::wait("measuring disk use", || crate::disk::doctor_lines(ctx)) {
         out.say(line);

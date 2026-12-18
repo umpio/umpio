@@ -472,7 +472,9 @@ inside the container it checks, so it confirms the configuration rather than pro
 umpio itself contacts only:
 
 - GitHub, for `umpio upgrade` and the install script;
-- `ghcr.io`, for its images, at `umpio setup` and the first `up` after an update;
+- `ghcr.io`, for its images, at `umpio setup` and the first `up` after an update, and behind a
+  company proxy through it, from this machine, at `umpio setup` and with
+  `umpio doctor --network`;
 - `storage.googleapis.com`, for the pinned gVisor release setup installs in umpio's VM;
 - the [model servers](docs/guides/model-servers.md) you add, or that answer on this machine's
   usual ports when it offers one, to ask what they serve;

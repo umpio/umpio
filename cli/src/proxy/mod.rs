@@ -14,6 +14,7 @@ use crate::paths::Paths;
 use crate::text::display;
 
 pub mod detect;
+pub mod probe;
 
 /// The guide to the company proxy: each runtime's pulls, and px for a PAC file, NTLM or
 /// Kerberos.
@@ -115,6 +116,95 @@ pub fn setup_step(
     Ok(Some(format!(
         "{}; umpio proxy changes it",
         authority_of(&found.url)
+    )))
+}
+
+/// Setup's tunnel through the proxy envs use ([`probe::probe`]): the root of an inspecting
+/// proxy's, which this machine trusts and envs don't, offered to every env (written to a file
+/// of the CLI's that config.toml's `cas` names, on a yes only), and what else stands in envs'
+/// way said. The summary's row, once trusted.
+pub fn setup_probe(
+    yes: bool,
+    paths: &Paths,
+    global: &mut GlobalConfig,
+    baseline: &Baseline,
+) -> Result<Option<String>> {
+    use probe::{Inspection, Met};
+    let Some(route) = crate::compile::proxy_route(
+        baseline.proxy.as_ref(),
+        global.proxy.as_ref(),
+        &mut Vec::new(),
+    )?
+    else {
+        return Ok(None);
+    };
+    let at = route.authority();
+    let met = crate::progress::wait("trying a tunnel through the company proxy", || {
+        probe::probe(&route, global, baseline)
+    });
+    let say = |line: &str| {
+        println!();
+        out_text!("{}", crate::text::wrap(line, "", crate::text::columns()));
+    };
+    let root = match &met {
+        Met::Public | Met::Inspected(Inspection { trusted: true, .. }) => return Ok(None),
+        Met::Inspected(Inspection {
+            root: Some(root), ..
+        }) => root,
+        _ => {
+            say(&probe::said(&at, &met).1);
+            return Ok(None);
+        }
+    };
+    if yes || !crate::prompt::interactive() {
+        say(&format!(
+            "the company proxy {at} inspects TLS, signing with {}, which this machine trusts and \
+             envs don't: `umpio setup` on a terminal offers it",
+            root.named()
+        ));
+        return Ok(None);
+    }
+    let file = paths.config.join("cas").join("proxy.pem");
+    let line = format!(
+        "The company proxy {at} inspects TLS: it signs every site with {}, which this machine \
+         trusts. Envs reach nothing through the proxy until they trust it too; trusted, the gate \
+         and every env accept what it signs, for every host.",
+        root.named()
+    );
+    say(&line);
+    let picked = crate::wizard::ask_menu(crate::wizard::Question {
+        text: "Trust it in every env?".into(),
+        rows: vec![
+            (
+                false,
+                "Not now".into(),
+                "envs reach nothing through the proxy".into(),
+            ),
+            (
+                true,
+                "Trust it".into(),
+                format!("in {}", crate::ssh::tilde(&file)),
+            ),
+        ],
+        at: 0,
+        help: crate::prompt::menu_help("later"),
+    })?;
+    if picked != Some(true) {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(file.parent().unwrap_or(&paths.config))?;
+    std::fs::write(&file, &root.pem).map_err(|e| anyhow!("write {}: {e}", file.display()))?;
+    if !global
+        .cas
+        .iter()
+        .any(|c| crate::workspace::expand(c) == file)
+    {
+        global.cas.push(file.display().to_string());
+    }
+    Ok(Some(format!(
+        "{}, for every host ({})",
+        root.named(),
+        crate::ssh::tilde(&file)
     )))
 }
 

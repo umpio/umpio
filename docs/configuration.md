@@ -360,7 +360,8 @@ name in one of these places:
 
 A `[cas.<name>]` never covers a public suffix or a host the gate adds a credential on. On
 macOS, `umpio setup` offers the roots the Mac trusts beyond the public ones, and keeps the file
-that holds them current. The dev container trusts these CAs too, for what reaches it unread (a
+that holds them current; behind a company proxy that inspects TLS, it offers the root the proxy
+signs with ([below](#company-proxy)). The dev container trusts these CAs too, for what reaches it unread (a
 tunnel), and a change to them restarts the dev container on the next `up`. A project asks for a
 CA with `[needs.ca.<name>]` ([projects](projects.md#team-settings-umpiotoml)).
 
@@ -404,6 +405,11 @@ sends only to the proxy. A proxy that asks for NTLM or Kerberos, or a PAC file t
 proxy, takes a helper on this machine that speaks them, such as px, as the proxy. A proxy that
 inspects TLS signs every site with a CA of its own, which `cas` trusts for every host. An env's
 file and a `umpio.toml` never name a proxy.
+
+`umpio setup` and `umpio doctor --network` open a tunnel through the proxy to ghcr.io, where
+umpio's images come from, and say what stands in the way: a login the proxy wants, its refusal,
+or a certificate no public root vouches for. When the proxy inspects TLS with a root this
+machine trusts, setup offers that root to every env, in a file that `cas` names.
 
 ## sudo
 

@@ -52,8 +52,9 @@ pub(super) enum Cmd {
         /// with secrets and what identifies you taken out.
         #[arg(long, value_name = "FILE", num_args = 0..=1, add = ArgValueCompleter::new(PathCompleter::any()))]
         report: Option<Option<String>>,
-        /// Also check that containers reach the internet: a connection to 1.1.1.1 and a
-        /// lookup of example.com, the only parties doctor contacts.
+        /// Also check that containers reach the internet: a connection to 1.1.1.1, a lookup
+        /// of example.com and, behind a company proxy, a tunnel through it to ghcr.io, the
+        /// only parties doctor contacts.
         #[arg(long)]
         network: bool,
         /// Rewrite config files in an older format, each old one kept beside it.
