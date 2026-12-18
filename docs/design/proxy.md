@@ -1,8 +1,8 @@
 # Egress through a company proxy
 
 A design note: what was decided and checked on 2026-12-18, and what is still open. Steps 1
-to 3 of [the first release](#the-first-release) are built on this branch, and so is step 4's
-dialing on Apple, while its measurement and `just e2e` are still to do.
+to 4 of [the first release](#the-first-release) are built on this branch, all but the
+measurement of the gate's throughput through `hostdial` on Apple.
 The marks say where a claim comes from: [V] read in this repo, [W] from the web, [I]
 inferred and still to check.
 
@@ -176,30 +176,29 @@ config.toml written only on a yes, the summary line, and without a terminal the 
 form. Doctor's proxy lines fit 80 columns. The keys join the TOML blocks of
 docs/configuration.md, so `doc_tests` loads them.
 
-### A real env with no way out but the proxy: local and `just e2e`
+### A real env behind a proxy: `just e2e` and `just proxy-lab`
 
-Proving that nothing leaks needs a network where a direct dial can't work. On podman and
-Docker, the env's egress network (`names::egress_net`, a NAT network today [V
-`cli/src/env.rs`]) is made `--internal` by a test hook of the `umpio-dev` instance, never in a
-release, and a proxy container joins it and an ordinary network. The gate's only way out is
-then the proxy, and its resolver can't resolve a public name, as on a company network without
-outside DNS.
+The e2e test's proxy is its own, on this machine (`cli/tests/proxy.rs`), so the test runs on
+every runtime with no test hook in umpio. It plays squid's defaults: a Basic login, no tunnel
+to port 22, plain HTTP in the absolute form, and TLS ended with a CA of its own for one name.
+From inside an env, the test checks the following:
 
-- **squid** (`ubuntu/squid`) is the proxy: what companies run, with its default port rules,
-  Basic auth (`basic_ncsa_auth`) and an access log to read.
-- **A `--test proxy` case** checks from inside the env: an allowed `curl` works and squid
-  logged its CONNECT; a denied one gets umpio's 403 and squid logged nothing; up's clone and an
-  install from a preset work; git over SSH on 22 fails naming the proxy and works with
-  `github_port = 443`; `sandbox selftest` passes.
-- **mitmproxy** (`mitmproxy/mitmproxy`) is the inspecting proxy: the env fails naming `cas`
-  until mitmproxy's CA is in config.toml's `cas`, then works.
-- **`just proxy-lab`** sets the same up for a local run: squid or mitmproxy, an env of the
-  `umpio-dev` instance under `UMPIO_HOME`, and a shell in it.
-- **Apple** gives the gate's VM no internal network [I]. There the test checks that squid
-  logged every allowed request and that every event says proxy; a local run can block the
-  rest with a pf rule, which needs sudo and so stays out of the test.
-- **NTLM and Kerberos** stay out of these tests: they get a check on a real company network,
-  through px, before the release.
+- plain HTTP and a tunnel by name to hosts only the proxy knows work, and the login reaches
+  the proxy only, never the server or the env;
+- a denied request gets umpio's 403, and the proxy logs nothing of it;
+- the proxy's refusal of a tunnel to port 22 is named in the gate's log;
+- the inspecting proxy is refused, naming `cas`, until config.toml's `cas` holds its CA;
+- every event of a request that passed says `via` proxy.
+
+A direct dial still works in that test, so it can't show that nothing leaks. `just it` covers
+the route at the gate instead: a denied request reaches no proxy, and only `no_proxy` hosts,
+this machine and private targets go direct. Making the env's egress network internal for a test needs a hook in a release's code
+and has no counterpart on Apple, so it is left out.
+
+`just proxy-lab` runs squid (Basic login, its access log) or mitmproxy (its CA put in
+config.toml's `cas`) in the runtime, on this machine's port, with an env of the `umpio-dev`
+instance under a throwaway `UMPIO_HOME`, and a shell in it. NTLM and Kerberos stay out of
+these tests, and get a check on a real company network, through px, before the release.
 
 ## Decided, and why
 
@@ -294,8 +293,8 @@ All of it, on every runtime, built in this order:
    and keeps it as other secrets are kept) or none (`off`), as the gate's and `compile`'s
    errors already say; doctor's checks; the guides for each runtime's pulls and for px (PAC,
    NTLM, Kerberos).
-4. Apple through `hostdial`, the vault's mints there included, measured, and `just e2e` with
-   squid and mitmproxy.
+4. Apple through `hostdial`, the vault's mints there included, measured; `just e2e` with a
+   proxy of the test's own, and `just proxy-lab` with squid and mitmproxy.
 
 Left for when someone needs them, since each is a new key or a new URL scheme that leaves
 every existing file meaning what it did: HTTPS and SOCKS proxies, a failover list of proxies,

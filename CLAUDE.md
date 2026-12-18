@@ -468,7 +468,8 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, mounts,
-  servers on this machine, an older config format, the UI's terminal and sudo off, against a runtime:
+  servers on this machine, an older config format, the UI's terminal, sudo off and a company
+  proxy of the test's own, against a runtime:
   envs made and removed in the `umpio-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'
