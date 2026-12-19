@@ -436,6 +436,7 @@ jobs:
           awk -v v="[$base]" '$1 == "##" && $2 == v && $3 == "-" && $4 ~ /^[0-9-]+$/ {f = 1}
             END {exit !f}' CHANGELOG.md ||
             { echo "CHANGELOG.md has no '## [$base] - YYYY-MM-DD'"; exit 1; }
+          packaging/release-notes.sh "v$version" >>"$GITHUB_STEP_SUMMARY"
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
             echo "v$version is tagged already"; exit 1
           fi

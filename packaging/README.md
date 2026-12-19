@@ -34,8 +34,9 @@ repo holds that name. Keep `ghcr.io/eetu/luoto-*`: 0.8 releases pull them by dig
    draft is neither checked nor shipped), CI's Release check holds the branch name,
    `Cargo.toml` and `CHANGELOG.md` to one version not yet tagged, and once CI passes, its Ship
    job squash-merges the pull request, tags `vX.Y.Z` and starts the release (and Pages). If Ship fails after the merge, `git tag vX.Y.Z`
-   on main and `git push --tags` starts the release as well; the changelog section becomes its
-   notes. A tag with a `-` suffix (`v0.2.0-beta.1`) becomes a GitHub prerelease, with its base
+   on main and `git push --tags` starts the release as well. Its notes are the changelog
+   section and its compare link, nothing else (`release-notes.sh`, which the Release check
+   shows in its summary). A tag with a `-` suffix (`v0.2.0-beta.1`) becomes a GitHub prerelease, with its base
    version's notes, and isn't published to the tap or bucket.
 2. The workflow builds the UI, five binaries, four multi-arch images (native arm64 runner),
    and creates the release with archives, `SHA256SUMS` and `images.json`.
