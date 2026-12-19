@@ -11,31 +11,28 @@ release may break.
 
 ### Added
 
-- Where only the company's HTTP proxy leads out, envs go through it: `umpio setup` finds the
-  proxy this machine uses and an inspecting proxy's CA, `umpio proxy` sets it and a Basic
-  login, and an organization baseline can set the proxy and its CA for every env
+- **Company proxy:** envs can reach the internet through the company's HTTP proxy. `umpio
+  setup` detects this machine's proxy and an inspecting proxy's CA, `umpio proxy` sets the
+  proxy and a Basic login, and an organization baseline can set both for every env
   ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
-- On a terminal, `umpio init --repo` in a folder that is a git repository asks whether the
-  repos go side by side or inside it.
+- `umpio init --repo` in a folder that is a git repository asks whether the repos go beside
+  it or inside it.
 
 ### Fixed
 
-- A write the env's read-only credential refused (a cloud API's, Azure's, a custom one's)
-  got a 403 naming `umpio allow --write`, which sends it without the credential: the 403 now
-  names the credential's own setting.
-- Under load, the gate could open a new connection to the vault for a credential instead of
-  reusing the one it keeps open.
-- Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
-  `container already exists`: they now wait for the first to start it.
-- Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
-  502 `DNS lookup … failed: Try again`, and the vault minted no tokens: both now use the IPv4
-  answer.
+- The 403 for a write refused by a read-only credential named `umpio allow --write`, which
+  sends the request without the credential; it now names the credential's own setting.
+- Parallel `umpio run`s with no vault running failed, all but one, with `container already
+  exists`; they now wait for the first to start the vault.
+- On networks whose DNS fails IPv6 lookups, every allowed request failed with a 502 `DNS
+  lookup … failed: Try again` and the vault minted no tokens; both now use the IPv4 answer.
+- Under load, the gate opened new connections to the vault instead of reusing its open one.
 
 ### Security
 
-- The proxy a runtime was set to use (Docker's `proxies` in its client config, or the proxy
-  variables podman's VM copies from this machine) reached every env's environment, a login in
-  its URL included: no container gets one now but the gate's.
+- A proxy set for the container runtime (Docker's `proxies`, or the proxy variables podman's
+  VM copies from this machine), including any login in its URL, reached every env. Only the
+  gate gets it now.
 
 ## [0.9.2] - 2026-12-10
 
