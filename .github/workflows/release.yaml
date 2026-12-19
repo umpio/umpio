@@ -22,20 +22,25 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
-      notes: ${{ steps.v.outputs.notes }}
+      notes: ${{ steps.n.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: v
-        name: Tag must match the workspace version and have changelog notes
+        name: Tag must match the workspace version
         run: |
           case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "run on a v* tag, not $GITHUB_REF"; exit 1 ;; esac
           version="${GITHUB_REF_NAME#v}"
           crate=$(awk -F'"' '/^version *=/{print $2; exit}' Cargo.toml)
           test "$version" = "$crate" || { echo "tag $version != Cargo.toml $crate"; exit 1; }
-          # The release notes: CHANGELOG.md's section for the version (a prerelease uses its base's).
-          notes=$(packaging/release-notes.sh "$GITHUB_REF_NAME")
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          { echo "notes<<UMPIO_NOTES"; echo "$notes"; echo "UMPIO_NOTES"; } >> "$GITHUB_OUTPUT"
+      # The release notes: CHANGELOG.md's section for the version and its compare link.
+      - id: notes
+        uses: eetu/actions/release-notes@22105e17aed5ade37e93ccb2c670477aa0076109 # v1.0.0
+      - id: n
+        name: The notes, for the release job
+        env:
+          NOTES: ${{ steps.notes.outputs.notes-file }}
+        run: '{ echo "notes<<UMPIO_NOTES"; cat "$NOTES"; echo "UMPIO_NOTES"; } >> "$GITHUB_OUTPUT"'
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: frontend/.node-version

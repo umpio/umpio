@@ -27,7 +27,7 @@ docs/        first-session.md, commands.md, configuration.md, projects.md, how-i
              examples/, design/ (designs and their measurements), screenshots/,
              logo/ (README header, edited in nib with `just logo` and its `nib-local` MCP; its
              Inter is a subset of the letters it uses, so new text needs a new subset)
-packaging/   Homebrew/Scoop templates, render.sh, release-notes.sh (release steps in its README)
+packaging/   Homebrew/Scoop templates + render.sh (release steps in its README)
 install.sh   curl-pipe installer
 integration/ spawned gate + vault against wiremock (`just it`)
 Containerfile  gate / vault / tools images from one static (musl) build stage
