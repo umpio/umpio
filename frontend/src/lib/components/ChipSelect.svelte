@@ -45,6 +45,6 @@
   .option.on {
     border-color: var(--halo-accent);
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 </style>

@@ -519,7 +519,7 @@
 
   .icon[aria-pressed="true"] {
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   /* What doesn't fit a small panel is cut, never spilled over what lies below it. */

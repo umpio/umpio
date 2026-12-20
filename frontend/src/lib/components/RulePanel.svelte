@@ -121,7 +121,7 @@
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     font-size: 12px;
     cursor: pointer;
   }

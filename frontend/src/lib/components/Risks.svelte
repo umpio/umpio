@@ -26,8 +26,8 @@
 <style>
   .risks {
     padding: 8px 10px;
-    border-left: 2px solid var(--halo-error);
-    background: color-mix(in srgb, var(--halo-error) 8%, transparent);
+    border-left: 2px solid var(--halo-warning);
+    background: var(--halo-warning-soft);
     font-size: 12px;
   }
 

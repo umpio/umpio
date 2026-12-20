@@ -7,6 +7,16 @@ release may break.
 
 ## [Unreleased]
 
+### Changed
+
+- `umpio ui` colors errors red, warnings yellow-green and a passed self-test green, where every
+  problem was one red.
+
+### Fixed
+
+- In the light theme, `umpio ui`'s red and orange text was too faint to read (below 3:1); it
+  now has at least 4.5:1 contrast.
+
 ## [0.9.3] - 2026-12-18
 
 ### Added
