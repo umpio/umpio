@@ -264,7 +264,7 @@
 
   .open :global(svg) {
     flex: none;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   .open span:nth-of-type(1) {

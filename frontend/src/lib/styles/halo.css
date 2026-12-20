@@ -32,10 +32,30 @@
   --halo-on-accent: #1a1a1a;
   --halo-accent-bg: linear-gradient(153deg, rgba(255, 237, 207, 1) 0%, rgba(255, 239, 171, 1) 56%);
   --halo-accent-soft: rgba(247, 143, 8, 0.1);
+  /* The accent as text or an icon: #f78f08 is 2.4:1 on white, this the same hue
+     at 4.5:1. Fills, borders and the wordmark keep --halo-accent. */
+  --halo-accent-ink: #9a5806;
   --halo-off-bg: #d9d9d9;
-  --halo-error: tomato;
-  --halo-connected: #4caf50;
-  --halo-disconnected: #f44336;
+
+  /* State: what went wrong, what to watch, what worked, what to know. Each reads
+     at 4.5:1 or more as text on every surface, and on its own -soft tint over any
+     surface (--halo-body included), in both themes. The hues come from Wada
+     plates that pair them with the accent (design:color-combinations); warning
+     leans yellow-green so it never reads as the accent. They say state only:
+     selected and "on" stay the accent. */
+  --halo-danger: #c21634;
+  --halo-warning: #666904;
+  --halo-success: #197343;
+  --halo-info: #0a6d8a;
+  --halo-tint: 10%;
+  --halo-danger-soft: color-mix(in srgb, var(--halo-danger) var(--halo-tint), transparent);
+  --halo-warning-soft: color-mix(in srgb, var(--halo-warning) var(--halo-tint), transparent);
+  --halo-success-soft: color-mix(in srgb, var(--halo-success) var(--halo-tint), transparent);
+  --halo-info-soft: color-mix(in srgb, var(--halo-info) var(--halo-tint), transparent);
+  /* Older names for the same states. */
+  --halo-error: var(--halo-danger);
+  --halo-connected: var(--halo-success);
+  --halo-disconnected: var(--halo-danger);
 
   /* Typography */
   /* "… Variable": the bundled @fontsource-variable faces; the plain names: Google's. */
@@ -75,8 +95,12 @@
     --halo-accent-bg: rgba(247, 143, 8, 0.2);
     --halo-accent-soft: rgba(247, 143, 8, 0.2);
     --halo-off-bg: #4a4a4a;
-    /* A cleaner error tint than `pink`, brighter on the near-black body. */
-    --halo-error: #ff8a8a;
+    --halo-accent-ink: #f78f08;
+    --halo-danger: #fd8586;
+    --halo-warning: #b2b73e;
+    --halo-success: #68bb87;
+    --halo-info: #5db5d6;
+    --halo-tint: 20%;
     --halo-shadow: none;
   }
 }
@@ -94,7 +118,12 @@
   --halo-accent-bg: rgba(247, 143, 8, 0.2);
   --halo-accent-soft: rgba(247, 143, 8, 0.2);
   --halo-off-bg: #4a4a4a;
-  --halo-error: #ff8a8a;
+  --halo-accent-ink: #f78f08;
+  --halo-danger: #fd8586;
+  --halo-warning: #b2b73e;
+  --halo-success: #68bb87;
+  --halo-info: #5db5d6;
+  --halo-tint: 20%;
   --halo-shadow: none;
 }
 

@@ -45,6 +45,6 @@
 
   button.active {
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 </style>

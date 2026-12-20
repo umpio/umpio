@@ -34,7 +34,7 @@
   }
 
   .refresh:hover:not([disabled]) {
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   .refresh[disabled] {
