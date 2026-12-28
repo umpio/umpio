@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use shared::identity::PROJECT_FILE;
 
+use crate::compile::Compiled;
 use crate::config::{
     Credentials, EnvConfig, EnvFile, GitCred, ListAs, Relisted, Repo, Workspace, extend_unique,
 };
@@ -666,7 +667,13 @@ fn seed_step(
     }
 }
 
-pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> Seeded {
+pub fn seed(
+    ctx: &Ctx,
+    env: &str,
+    cfg: &EnvConfig,
+    compiled: &Compiled,
+    done: &BTreeSet<String>,
+) -> Seeded {
     let ws = &cfg.workspace;
     let mut failed = Vec::new();
     let mut now: BTreeSet<String> = done
@@ -693,7 +700,11 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
             return Seeded { done: now, failed };
         }
     };
-    let locked = pending.iter().any(|(_, r)| r.url.is_some()) && creds_locked(ctx, env);
+    let creds = if pending.iter().any(|(_, r)| r.url.is_some()) {
+        CloneCreds::of(ctx, env, compiled)
+    } else {
+        CloneCreds::default()
+    };
     let mut added = Vec::new();
     // An entry of the env's own folder (or clone) by a repo's name would be taken for the
     // repo, and `pull` would then leave it out of the folder.
@@ -731,7 +742,7 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
         let result = match (&r.dir, &r.url) {
             (Some(dir), _) => copy_in(ctx, env, ws, name, dir),
             (None, Some(url)) if waits(env, url) => continue,
-            (None, Some(url)) => clone(ctx, env, name, url, r.branch.as_deref(), locked, cfg),
+            (None, Some(url)) => clone(ctx, env, name, url, r.branch.as_deref(), &creds, cfg),
             (None, None) => continue,
         };
         match result {
@@ -750,11 +761,101 @@ pub fn seed(ctx: &Ctx, env: &str, cfg: &EnvConfig, done: &BTreeSet<String>) -> S
     Seeded { done: now, failed }
 }
 
-/// Whether some of the env's credentials didn't load (the vault is locked, or a reference
-/// doesn't resolve): clones then fail with 403s whose cause is that, not a missing credential.
-pub fn creds_locked(ctx: &Ctx, env: &str) -> bool {
-    crate::ctl::vault_status(&ctx.rt)
-        .is_ok_and(|s| s.locked || s.envs.iter().any(|e| e.env == env && !e.missing.is_empty()))
+/// The env's credentials, as a clone that fails needs them.
+#[derive(Debug, Default)]
+pub struct CloneCreds {
+    /// Some of them didn't load (the vault is locked, or a reference doesn't resolve): clones
+    /// then fail with 403s whose cause is that, not a missing credential.
+    pub locked: bool,
+    /// Each credential the gate adds: the host it goes to and the secret it is read from.
+    on_hosts: Vec<(String, String)>,
+}
+
+impl CloneCreds {
+    pub fn of(ctx: &Ctx, env: &str, compiled: &Compiled) -> Self {
+        let locked = crate::ctl::vault_status(&ctx.rt).is_ok_and(|s| {
+            s.locked || s.envs.iter().any(|e| e.env == env && !e.missing.is_empty())
+        });
+        CloneCreds {
+            locked,
+            ..Self::of_compiled(compiled)
+        }
+    }
+
+    fn of_compiled(compiled: &Compiled) -> Self {
+        let on_hosts = compiled
+            .policy
+            .injections
+            .iter()
+            .filter_map(|i| {
+                let b = compiled.bindings.get(&i.binding)?;
+                Some((i.host.clone(), b.secret_ref().to_string()))
+            })
+            .collect();
+        CloneCreds {
+            locked: false,
+            on_hosts,
+        }
+    }
+
+    /// The secrets of the credentials that go to `url`'s host and that this command didn't
+    /// read (`read_now`): the vault held them before, so one rotated in the secret store since
+    /// is still the old one there.
+    fn held_for(&self, url: &str, read_now: impl Fn(&str) -> bool) -> BTreeSet<String> {
+        let Some(host) = remote_host(url) else {
+            return BTreeSet::new();
+        };
+        self.on_hosts
+            .iter()
+            .filter(|(p, r)| shared::host::host_matches(p, host) && !read_now(r))
+            .map(|(_, r)| r.clone())
+            .collect()
+    }
+}
+
+/// Whether a clone of `url` that exited with `code` gets one more try: the remote refused the
+/// env's credential (exit 1), whose secret the vault held before this command, and `reread`,
+/// reading those secrets again, says one changed (rotated in the secret store since).
+fn clone_again(
+    code: Option<i32>,
+    url: &str,
+    cfg: &EnvConfig,
+    creds: &CloneCreds,
+    read_now: impl Fn(&str) -> bool,
+    reread: impl FnOnce(&BTreeSet<String>) -> bool,
+) -> bool {
+    if code != Some(1) || creds.locked || !has_credential(url, cfg) {
+        return false;
+    }
+    let held = creds.held_for(url, read_now);
+    !held.is_empty() && reread(&held)
+}
+
+/// Read `refs` from the secret store again, as the remote refused the token the vault had:
+/// whether one changed there, which the vault and the gates then use.
+fn reread(ctx: &Ctx, refs: &BTreeSet<String>) -> bool {
+    let shown: Vec<String> = refs.iter().map(|r| crate::secrets::shown_ref(r)).collect();
+    let what = format!(
+        "reading {} again from your secret store, as the remote refused it",
+        shown.join(", ")
+    );
+    match crate::progress::step(&what, || crate::sync::reload(ctx, refs, true)) {
+        Ok(r) => {
+            if !r.failed.is_empty() {
+                crate::progress::warn(&format!("not read again: {}", r.failed.join("; ")));
+            }
+            r.changed > 0
+        }
+        Err(e) => {
+            crate::progress::warn(&format!("not read again: {e:#}"));
+            false
+        }
+    }
+}
+
+/// Whether the env has a credential for `url` (an HTTPS remote).
+fn has_credential(url: &str, cfg: &EnvConfig) -> bool {
+    uncovered(&[url.to_string()], &cfg.credentials).is_empty() && !is_ssh(url)
 }
 
 /// The top-level names of the env's own workspace, lowercased: its host folder's entries, or
@@ -826,13 +927,13 @@ rmdir -- "$t""#,
 }
 
 /// Clone the env's own remote (`[workspace] url`) into `/workspace`, inside the env and
-/// through the gate, as the dev user. `locked`: some of the env's credentials didn't load.
+/// through the gate, as the dev user.
 pub fn clone_workspace(
     ctx: &Ctx,
     env: &str,
     url: &str,
     branch: Option<&str>,
-    locked: bool,
+    creds: &CloneCreds,
     cfg: &EnvConfig,
 ) -> Result<()> {
     let what = format!(
@@ -844,15 +945,23 @@ pub fn clone_workspace(
     );
     let script = workspace_clone_script(url, branch, git_progress());
     let dev = names::dev(env);
-    let status = crate::progress::step(&what, || {
-        quiet_git(
-            ctx,
-            &exec(&dev)
-                .user(UID)
-                .cwd("/")
-                .argv(["sh", "-c", connect::LOGIN, &script]),
-        )
-    })?;
+    let run = || {
+        crate::progress::step(&what, || {
+            quiet_git(
+                ctx,
+                &exec(&dev)
+                    .user(UID)
+                    .cwd("/")
+                    .argv(["sh", "-c", connect::LOGIN, &script]),
+            )
+        })
+    };
+    let mut status = run()?;
+    if clone_again(status.code(), url, cfg, creds, crate::sync::read_now, |r| {
+        reread(ctx, r)
+    }) {
+        status = run()?;
+    }
     if status.code() == Some(3) {
         bail!(
             "/workspace in the env has files, but no clone into it finished (an `up` cut short, \
@@ -861,24 +970,37 @@ pub fn clone_workspace(
              `umpio up -e {env}`"
         );
     }
-    clone_failed(env, url, status.success(), locked, cfg)
+    clone_failed(env, url, status.success(), creds, cfg)
 }
 
 /// Why a clone of `url` failed, and what to run next: unlock the env's credentials, or give
 /// the repo access, then `up` again. With a credential for the repo, the remote refused it:
-/// a token for another forge or account, or one that expired.
-fn clone_failed(env: &str, url: &str, ok: bool, locked: bool, cfg: &EnvConfig) -> Result<()> {
+/// most likely its token expired, as one rotated in the secret store was read again
+/// ([`clone_again`]).
+fn clone_failed(env: &str, url: &str, ok: bool, creds: &CloneCreds, cfg: &EnvConfig) -> Result<()> {
     if ok {
         return Ok(());
     }
-    if locked {
+    if creds.locked {
         bail!(
             "git clone failed: some of the env's credentials are locked (see the warning about \
              secrets above); once `umpio vault unlock` loads them, `umpio up -e {env}` clones it"
         );
     }
-    let repo = forge_repo(url).map_or_else(|| display(url), |(_, r)| display(&r));
-    if uncovered(&[url.to_string()], &cfg.credentials).is_empty() && !is_ssh(url) {
+    let forge = forge_repo(url);
+    let repo = forge
+        .as_ref()
+        .map_or_else(|| display(url), |(_, r)| display(r));
+    if has_credential(url, cfg) {
+        let token = forge.and_then(|(f, _)| account_token(&cfg.credentials, &f).0);
+        if let Some(token) = token {
+            bail!(
+                "the remote refused the env's token for {repo} ({}): check whether it expired \
+                 or is another account's\n`umpio repo auth -e {env} {repo}` gives it another, \
+                 then `umpio up -e {env}`",
+                crate::secrets::shown_ref(&token)
+            );
+        }
         bail!(
             "the remote refused the env's credential for {repo}: a token for another forge or \
              account, or one that expired\n`umpio repo auth -e {env} {repo}` gives it another, \
@@ -1063,7 +1185,7 @@ fn clone(
     name: &str,
     url: &str,
     branch: Option<&str>,
-    locked: bool,
+    creds: &CloneCreds,
     cfg: &EnvConfig,
 ) -> Result<()> {
     let what = format!("cloning {} into /workspace/{name}", display(url));
@@ -1085,16 +1207,24 @@ fn clone(
         sh_quote(&format!("/workspace/{name}")),
     );
     let dev = names::dev(env);
-    let status = crate::progress::step(&what, || {
-        quiet_git(
-            ctx,
-            &exec(&dev)
-                .user(UID)
-                .cwd("/workspace")
-                .argv(["sh", "-c", connect::LOGIN, &script]),
-        )
-    })?;
-    clone_failed(env, url, status.success(), locked, cfg)
+    let run = || {
+        crate::progress::step(&what, || {
+            quiet_git(
+                ctx,
+                &exec(&dev)
+                    .user(UID)
+                    .cwd("/workspace")
+                    .argv(["sh", "-c", connect::LOGIN, &script]),
+            )
+        })
+    };
+    let mut status = run()?;
+    if clone_again(status.code(), url, cfg, creds, crate::sync::read_now, |r| {
+        reread(ctx, r)
+    }) {
+        status = run()?;
+    }
+    clone_failed(env, url, status.success(), creds, cfg)
 }
 
 /// Keep the repos out of `git status` in the env's folder when it is a repository itself (a
@@ -2207,7 +2337,8 @@ pub fn add(
         let done = EnvState::load(&ctx.paths, env_name)?
             .map(|s| s.repos)
             .unwrap_or_default();
-        let now = seed(&ctx, env_name, &cfg, &done);
+        let compiled = env::plan(&ctx, env_name)?.compiled;
+        let now = seed(&ctx, env_name, &cfg, &compiled, &done);
         now.warn();
         EnvState::update(&ctx.paths, env_name, |s| s.repos = now.done)?;
     } else {
@@ -2427,7 +2558,8 @@ pub fn auth(env_name: &str, which: &str, given: &AccessArgs) -> Result<ExitCode>
     crate::sync::reapply(&ctx, env_name)?;
     let cfg = env::layered(&ctx, env_name)?;
     let done = state.map(|s| s.repos).unwrap_or_default();
-    let now = seed(&ctx, env_name, &cfg, &done);
+    let compiled = env::plan(&ctx, env_name)?.compiled;
+    let now = seed(&ctx, env_name, &cfg, &compiled, &done);
     now.warn();
     if now.done != done {
         EnvState::update(&ctx.paths, env_name, |s| s.repos = now.done)?;
@@ -2484,6 +2616,98 @@ pub fn list(env_name: &str) -> Result<ExitCode> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ROTATED: &str = r#"
+[workspace]
+dir = "/w"
+[credentials.azure_devops]
+token = "op://Dev/ado/token"
+repos = ["fabrikam/Infra/agent"]
+[[credentials.github]]
+token = "op://Dev/gh/token"
+repos = ["acme/api"]
+"#;
+
+    const ADO: &str = "https://dev.azure.com/fabrikam/Infra/_git/agent";
+
+    fn rotated() -> (crate::config::EnvConfig, CloneCreds) {
+        let cfg: crate::config::EnvConfig = toml::from_str(ROTATED).unwrap();
+        let c = crate::compile::compile("web", &cfg, None, &[]).unwrap();
+        let creds = CloneCreds {
+            locked: false,
+            ..CloneCreds::of_compiled(&c)
+        };
+        (cfg, creds)
+    }
+
+    #[test]
+    fn a_refused_token_the_vault_held_from_before_is_read_again_and_cloned_with_once_changed() {
+        let (cfg, creds) = rotated();
+        let again = |code, url: &str, creds: &CloneCreds, read: &str, changed: bool| {
+            let asked = std::cell::RefCell::new(None);
+            let again = clone_again(
+                code,
+                url,
+                &cfg,
+                creds,
+                |r| r == read,
+                |refs| {
+                    *asked.borrow_mut() = Some(refs.clone());
+                    changed
+                },
+            );
+            (again, asked.into_inner())
+        };
+        let ado_token = BTreeSet::from(["op://Dev/ado/token".to_string()]);
+        assert_eq!(
+            again(Some(1), ADO, &creds, "", true),
+            (true, Some(ado_token.clone()))
+        );
+        // Read the same as the vault had: the remote refuses it whatever the tries.
+        assert_eq!(
+            again(Some(1), ADO, &creds, "", false),
+            (false, Some(ado_token))
+        );
+        // Read by this command already, a clone that didn't start (3), no credential for the
+        // repo, locked secrets.
+        assert_eq!(
+            again(Some(1), ADO, &creds, "op://Dev/ado/token", true),
+            (false, None)
+        );
+        assert_eq!(again(Some(3), ADO, &creds, "", true), (false, None));
+        let other = "https://dev.azure.com/fabrikam/Infra/_git/other";
+        assert_eq!(again(Some(1), other, &creds, "", true), (false, None));
+        let locked = CloneCreds {
+            locked: true,
+            ..rotated().1
+        };
+        assert_eq!(again(Some(1), ADO, &locked, "", true), (false, None));
+        let gh = BTreeSet::from(["op://Dev/gh/token".to_string()]);
+        assert_eq!(
+            again(Some(1), "acme/api", &creds, "", true),
+            (true, Some(gh))
+        );
+    }
+
+    #[test]
+    fn a_refused_token_names_where_it_is_kept_and_asks_whether_it_expired() {
+        let (cfg, creds) = rotated();
+        let said = |url: &str| {
+            format!(
+                "{:#}",
+                clone_failed("web", url, false, &creds, &cfg).unwrap_err()
+            )
+        };
+        let ado = said(ADO);
+        assert!(
+            ado.contains(
+                "refused the env's token for fabrikam/Infra/agent (op://Dev/ado/token): \
+                 check whether it expired"
+            ) && ado.contains("`umpio repo auth -e web fabrikam/Infra/agent`"),
+            "{ado}"
+        );
+        assert!(said("acme/api").contains("(op://Dev/gh/token)"));
+    }
 
     #[test]
     fn a_new_token_names_the_other_repos_it_replaces_the_token_for() {

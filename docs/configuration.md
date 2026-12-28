@@ -266,7 +266,8 @@ service_account_token = "keyring:umpio/op-sa"   # any ref but op://
 After you rotate a secret, `umpio vault reload` reads every secret again. A ref that needs no
 one at the machine (`keyring:`, `file:`, `vault://`, a 1Password service account) is read again
 automatically once an upstream refuses the old token, at most every ten minutes. For the other
-refs, `umpio logs watcher` names the credential to reload.
+refs, `umpio logs watcher` names the credential to reload. When a remote refuses a clone,
+`umpio up` reads the token again itself and clones once more if it changed.
 
 ### Git
 
