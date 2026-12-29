@@ -329,6 +329,16 @@ jobs:
           tags: localhost/umpio-tools:dev
           cache-from: type=gha,scope=tools
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=tools' || '' }}
+      - name: Image docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: docker
+          load: true
+          tags: localhost/umpio-docker:dev
+          cache-from: type=gha,scope=docker
+          cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=docker' || '' }}
       - name: Image base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -342,7 +352,8 @@ jobs:
         if: matrix.runtime == 'podman'
         run: |
           docker save localhost/umpio-gate:dev localhost/umpio-vault:dev \
-            localhost/umpio-tools:dev localhost/umpio-base:dev | podman load
+            localhost/umpio-tools:dev localhost/umpio-base:dev localhost/umpio-docker:dev \
+            | podman load
       - name: Configure runtime
         run: |
           mkdir -p "$UMPIO_HOME/config"

@@ -73,11 +73,20 @@ pub const CA_VARS: [&str; 9] = [
     "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
-/// Whether the CLI sets variable `name` in every dev container itself (its proxy, CA bundle and
+/// The networks a Docker env's daemon makes (`default-address-pools`), outside the env and
+/// vault subnets; in its `NO_PROXY`, and masqueraded behind the env's address on gVisor.
+pub const DOCKER_POOL: &str = "172.16.0.0/12";
+/// Where Testcontainers looks for the Docker host: `localhost` in a Docker env, whose daemon
+/// shares the env's network. Without it, under Sysbox it takes the bridge's gateway and its
+/// HTTP waits go to the gate.
+pub const TESTCONTAINERS_HOST: &str = "TESTCONTAINERS_HOST_OVERRIDE";
+
+/// Whether the CLI sets variable `name` in a dev container itself (its proxy, CA bundle and
 /// `UMPIO_` names), so a value of the env's own would break it.
 pub fn umpio_sets(name: &str) -> bool {
     name.starts_with(identity::ENV_PREFIX)
         || name == "NODE_USE_ENV_PROXY"
+        || name == TESTCONTAINERS_HOST
         || PROXY_VARS
             .iter()
             .chain(&NO_PROXY_VARS)

@@ -15,6 +15,7 @@ ports = [5173]                # published by the gate itself (servers listening 
                               # never umpio ui's own, 47878 and 47879
 # isolation = "container"     # default gVisor; this shares the VM's kernel, builds ~1.6× faster
 # sudo = false                # no way to root for the env's user (`umpio sudo off`)
+# docker = true               # a Docker daemon inside the env (`umpio docker on`)
 # idle_stop = "2h"            # default 30m; "off" disables
 # auto_forward = false        # don't forward listening ports to localhost here
 # transparent = false         # no catch-all for tools that ignore the proxy settings: they fail
@@ -165,6 +166,7 @@ hosts = ["dl.k8s.io"]         # extra hosts readable only while installs run
 | `agents`, `[agents.<name>]`                                               | yes      | options only                       | yes, but not `model_server` or loosening flags        |
 | `[install]`, `[[deny]]`                                                   | yes      | yes                                | yes                                                   |
 | `sudo`                                                                    | yes      | yes                                | `false` only                                          |
+| `docker`                                                                  | yes      | yes                                | asked for in `[needs]`                                |
 | `idle_stop`, `auto_forward`, `shell`, `[[mute]]`                          | yes      | yes                                |                                                       |
 | `[credentials.*]`                                                         | yes      | in `[library.<name>]`, not `azure` | asked for in `[needs]`                                |
 | the rest of the example above                                             | yes      |                                    |                                                       |
@@ -428,6 +430,20 @@ env file's setting wins. The setting applies when the dev container is made anew
 with sudo off on Apple's `container`, which doesn't set `no-new-privileges` yet
 ([apple/container#2162](https://github.com/apple/container/pull/2162)).
 
+## Docker
+
+`docker = true` (`umpio docker on -e <env>`, or `umpio init --docker`) runs a Docker daemon
+inside the env, started at the first `docker` command there, and adds the `docker-hub` preset.
+Its containers reach only what the env may, and its images, containers and volumes stay in the
+env's `docker` volume until `umpio rm`. The dev container then holds every capability inside
+its isolation, so Docker can't go with `sudo = false`: the daemon's socket is root in the env.
+The setting applies when the dev container is made anew (`umpio up --recreate`).
+
+`config.toml` sets `docker` for every env, and the env file's setting wins. A `umpio.toml`
+asks with `[needs] docker = true`, and each developer answers. Docker runs inside an env on
+podman, Apple's `container` and Docker under Sysbox, and on gVisor from release 20261229.0,
+which `umpio setup` installs ([Docker inside an env](guides/docker.md)).
+
 ## Organization baseline
 
 Whoever manages the machine can hold every env to a baseline that no env file, `umpio.toml`,
@@ -441,6 +457,7 @@ version = 2
 any_host = false   # no rule for every host (`*`, `0.0.0.0/0`, `::/0`), no open egress
 tunnels = false    # no uninspected tunnel, so no git over SSH: remotes go over HTTPS
 gvisor = true      # every env on gVisor; Apple's container, a VM per container, counts
+docker = false     # no Docker inside an env
 cas = ["/Library/Application Support/umpio/corp-root.pem"]   # trusted for every host
 
 [proxy]            # every env through the company proxy; no login, a person's
@@ -454,8 +471,9 @@ inspected. Anything an env already has that the baseline doesn't allow is left o
 env's config applies, and `umpio up` and `umpio status` name it with the command that removes
 it. A `umpio.toml`'s rules that are left out show in its review. Under `gvisor = true`, an env
 with `isolation = "container"` still runs on gVisor, and no env starts on a runtime without
-gVisor (Docker, or podman before `umpio setup`). A baseline file that doesn't load stops every
-command that applies a config.
+gVisor (Docker, or podman before `umpio setup`). Under `docker = false`, an env whose file
+turns Docker on starts without it, and `umpio up` names `umpio docker off`. A baseline file that
+doesn't load stops every command that applies a config.
 
 The baseline's `[proxy]` takes the [company proxy](#company-proxy) out of each developer's
 hands. Its `url` and `no_proxy` are what every env uses, so `config.toml`'s are left out,

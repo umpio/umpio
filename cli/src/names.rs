@@ -68,6 +68,8 @@ pub const LABEL_ROLE: &str = shared::label!("role");
 pub const LABEL_SPEC: &str = shared::label!("spec");
 /// On a dev container made with `sudo = false`: `off`.
 pub const LABEL_SUDO: &str = shared::label!("sudo");
+/// On a dev container made with `docker = true`: `on`.
+pub const LABEL_DOCKER: &str = shared::label!("docker");
 /// On a dev container whose shares volume takes mounts made in it later: `on`.
 pub const LABEL_MOUNTS: &str = shared::label!("mounts");
 
@@ -104,6 +106,11 @@ pub fn egress_net(env: &str) -> String {
 pub fn volume(env: &str, what: &str) -> String {
     format!("{}-{env}-{what}", instance())
 }
+
+/// Every volume an env may have, by what it holds: removing an env removes each.
+pub const VOLUMES: [&str; 7] = [
+    "tools", "gate", "work", "home", "shares", "served", "docker",
+];
 
 /// Addresses inside an env's /24.
 pub struct Addrs {

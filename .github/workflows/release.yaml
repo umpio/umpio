@@ -180,7 +180,7 @@ jobs:
       # Pushed by digest only; the merge job assembles the multi-arch tag. Provenance and
       # SBOM are off so each push is a plain image manifest the merge can combine.
       # Cache: this release's own scopes (a re-run of it reuses them), then the ones CI writes
-      # on main (gate, vault, tools, base; amd64), which a tag made from main can read.
+      # on main (gate, vault, tools, base, docker; amd64), which a tag made from main can read.
       - id: gate
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -221,6 +221,19 @@ jobs:
           cache-from: |
             type=gha,scope=${{ matrix.arch }}
             type=gha,scope=tools
+      - id: docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: docker
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          outputs: type=image,name=ghcr.io/${{ env.IMAGE_OWNER }}/umpio-docker,push-by-digest=true,name-canonical=true,push=true
+          cache-from: |
+            type=gha,scope=${{ matrix.arch }}
+            type=gha,scope=docker
       - id: base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -240,6 +253,7 @@ jobs:
           echo "${{ steps.gate.outputs.digest }}" > "digests/gate-$ARCH"
           echo "${{ steps.vault.outputs.digest }}" > "digests/vault-$ARCH"
           echo "${{ steps.tools.outputs.digest }}" > "digests/tools-$ARCH"
+          echo "${{ steps.docker.outputs.digest }}" > "digests/docker-$ARCH"
           echo "${{ steps.base.outputs.digest }}" > "digests/base-$ARCH"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -273,7 +287,7 @@ jobs:
           VERSION: ${{ needs.ui.outputs.version }}
         run: |
           jq -n --arg v "$VERSION" '{version: $v, images: {}}' > images.json
-          for c in gate vault tools base; do
+          for c in gate vault tools base docker; do
             repo="ghcr.io/$IMAGE_OWNER/umpio-$c"
             docker buildx imagetools create -t "$repo:$VERSION" \
               "$repo@$(cat "digests/$c-amd64")" "$repo@$(cat "digests/$c-arm64")"

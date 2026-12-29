@@ -27,6 +27,7 @@ java = "21"
 github = ["acme/web"]            # repos to push to
 credentials = ["hetzner"]
 sandbox_secrets = ["DATABASE_URL"]
+docker = true                    # Docker inside the env, for compose or Testcontainers
 
 [needs.custom.stripe]            # a table names a need and what the team knows of it
 host = "api.stripe.com"

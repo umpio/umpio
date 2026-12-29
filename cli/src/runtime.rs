@@ -996,6 +996,36 @@ impl Runtime {
         state_label(&out)
     }
 
+    /// [`Runtime::container_state_label`] of two labels, from one call.
+    pub fn container_state_labels(
+        &self,
+        name: &str,
+        [a, b]: [&str; 2],
+    ) -> Option<(String, [String; 2])> {
+        if self.flavor == Flavor::Apple {
+            let out = self.run(["inspect", name]).ok()?;
+            let (state, x) = apple_inspect(&out, a)?;
+            let (_, y) = apple_inspect(&out, b)?;
+            return Some((state, [x, y]));
+        }
+        let out = self
+            .run([
+                "container",
+                "inspect",
+                "--format",
+                &format!(
+                    "{{{{.State.Status}}}}\t{{{{index .Config.Labels \"{a}\"}}}}\t\
+                     {{{{index .Config.Labels \"{b}\"}}}}"
+                ),
+                name,
+            ])
+            .ok()?;
+        let (state, rest) = state_label(&out)?;
+        let (x, y) = rest.split_once('\t')?;
+        let none = |v: &str| if v == "<no value>" { "" } else { v }.to_string();
+        Some((state, [none(x), none(y)]))
+    }
+
     /// Each of `names` that is there: its state and when it last started (empty where the
     /// runtime doesn't say), from one call; none when the runtime doesn't answer. A container
     /// started again has another start.
@@ -1584,7 +1614,12 @@ impl Runtime {
 
     /// [`Runtime::stop`] of a container just seen running.
     pub fn stop_running(&self, name: &str) -> Result<bool> {
-        if let Err(e) = self.run(["stop", "-t", "5", name])
+        self.stop_running_within(name, 5)
+    }
+
+    /// [`Runtime::stop_running`], killing what still runs after `secs` seconds.
+    pub fn stop_running_within(&self, name: &str, secs: u32) -> Result<bool> {
+        if let Err(e) = self.run(["stop", "-t", &secs.to_string(), name])
             && self.is_running(name)
         {
             return Err(e);

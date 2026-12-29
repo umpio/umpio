@@ -221,7 +221,8 @@ pub fn status_of(e: &Env, running: bool) -> Result<Status> {
     let (ctx, env) = (e.ctx, e.name);
     let cfg = e.own()?;
     let public = crate::repos::declined(ctx, env);
-    let missing = |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, cfg, &public);
+    let missing =
+        |p: &ProjectConfig| crate::needs::snippets(env, &p.needs, cfg, &ctx.global, &public);
     let old = e.accepted();
     let mut s = Status {
         state: State::None,

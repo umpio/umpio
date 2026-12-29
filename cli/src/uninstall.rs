@@ -488,7 +488,7 @@ fn own_names(env: &str) -> Vec<String> {
         names::internal_net(env),
         names::egress_net(env),
     ];
-    v.extend(["tools", "gate", "work", "home", "shares", "served"].map(|w| names::volume(env, w)));
+    v.extend(names::VOLUMES.map(|w| names::volume(env, w)));
     v
 }
 
@@ -656,7 +656,7 @@ fn sort(objs: &[Obj], inst: &str, other: &str, expected: &BTreeSet<String>) -> S
 /// The repositories of this instance's images: the release's registry for a release, the
 /// local builds for a source build.
 fn repos() -> Vec<String> {
-    release::COMPONENTS
+    release::ALL
         .iter()
         .map(|c| repo_of(&release::image(None, c)).to_string())
         .collect()
@@ -984,6 +984,7 @@ service_account_token = 'keyring:umpio/op-sa'"#;
             names::volume("web", "home"),
             names::volume("web", "shares"),
             names::volume("web", "served"),
+            names::volume("web", "docker"),
             names::egress_net("web"),
         ] {
             assert!(n.contains(&name), "{name}");

@@ -1,0 +1,765 @@
+//! A Docker env's daemon (`docker = true`). `sandbox dockerd` holds Docker's socket from
+//! init.sh and starts dockerd at its first connection, with what the kernel it finds needs, so
+//! an env that never uses Docker runs no daemon. `runc` (this binary by that name, first on
+//! dockerd's `PATH`) gives every inner container the env's CA before Docker's runc runs it.
+// Only Linux runs them; elsewhere the tests do.
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+
+/// Docker in the tools volume (`env::DOCKER_DIR` on the host): `bin/` from Docker's static
+/// build, `cli-plugins/`, `sbin/` with iptables (`legacy/` naming its legacy build `iptables`),
+/// and `wrap/runc`, a link to this binary.
+pub const DIR: &str = shared::dir!(opt, "docker");
+/// Where clients look for Docker's socket.
+pub const SOCKET: &str = "/var/run/docker.sock";
+/// dockerd's config: the image's own, with what the env needs.
+const CONFIG: &str = shared::dir!(run, "docker/daemon.json");
+const IMAGE_CONFIG: &str = "/etc/docker/daemon.json";
+/// What dockerd and this helper print, capped at [`LOG_CAP`], the one before kept beside it.
+const LOG: &str = "/var/log/umpio-dockerd.log";
+const LOG_CAP: u64 = 1 << 20;
+
+/// What the kernel under the env needs of dockerd.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kernel {
+    /// gVisor's netstack has no nftables and no `addrtype` match: Docker's own rules fail, so
+    /// its networks are masqueraded with legacy iptables instead.
+    Gvisor,
+    /// Apple's VM: `/proc/sys` is read-only, and dockerd sets sysctls on inner containers.
+    Apple,
+    Linux,
+}
+
+/// dockerd's config from the image's (`image`, which may name registries or mirrors): without
+/// `hosts`, as the socket comes from here; with umpio's address pools, capped logs and Docker's
+/// own store (overlay2 on the volume, which experiment 6 measured on gVisor) unless it names
+/// them; on gVisor, without Docker's iptables.
+fn config(image: Option<&str>, kernel: Kernel) -> Value {
+    let mut c = image
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    let Some(o) = c.as_object_mut() else {
+        return c;
+    };
+    o.remove("hosts");
+    o.entry("default-address-pools")
+        .or_insert_with(|| json!([{ "base": shared::DOCKER_POOL, "size": 24 }]));
+    if !o.contains_key("log-driver") {
+        o.insert("log-driver".into(), json!("json-file"));
+        o.insert(
+            "log-opts".into(),
+            json!({ "max-size": "10m", "max-file": "3" }),
+        );
+    }
+    if let Some(f) = o
+        .entry("features")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+    {
+        f.entry("containerd-snapshotter").or_insert(json!(false));
+    }
+    if kernel == Kernel::Gvisor {
+        o.insert("iptables".into(), json!(false));
+        o.insert("ip6tables".into(), json!(false));
+    }
+    c
+}
+
+/// The uid and gid fields of the user with `uid` in passwd text.
+fn gid_of(passwd: &str, uid: &str) -> Option<u32> {
+    passwd.lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.len() > 3 && f[2] == uid)
+            .then(|| f[3].parse().ok())
+            .flatten()
+    })
+}
+
+/// The bundle a runc command line creates a container from: `None` for any other command.
+/// Global options come first, some with a value; the bundle is `--bundle`, `-b` or the folder
+/// it runs in.
+fn bundle_of(args: &[String]) -> Option<PathBuf> {
+    const WITH_VALUE: [&str; 5] = ["--root", "--log", "--log-format", "--criu", "--rootless"];
+    let mut i = 0;
+    while let Some(a) = args.get(i).filter(|a| a.starts_with('-')) {
+        i += if WITH_VALUE.contains(&a.as_str()) {
+            2
+        } else {
+            1
+        };
+    }
+    if !matches!(args.get(i).map(String::as_str), Some("create" | "run")) {
+        return None;
+    }
+    let mut rest = args[i + 1..].iter();
+    while let Some(a) = rest.next() {
+        if a == "--bundle" || a == "-b" {
+            return rest.next().map(PathBuf::from);
+        }
+        if let Some(b) = a.strip_prefix("--bundle=") {
+            return Some(PathBuf::from(b));
+        }
+    }
+    Some(PathBuf::from("."))
+}
+
+/// Whether the container of `bundle` is a build step: BuildKit's runc executor keeps its
+/// bundles under its own folder.
+fn build_step(bundle: &Path) -> bool {
+    bundle.components().any(|c| c.as_os_str() == "buildkit")
+}
+
+/// Where images keep their system CA bundle (Debian and Ubuntu, Red Hat, Alpine and others).
+const SYSTEM_BUNDLES: [&str; 3] = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+];
+
+/// Where an inner container finds the env's CA bundle: in its `/dev`, a tmpfs. runc makes a
+/// file to bind onto where none is, which a build step's layer would keep anywhere else.
+const INNER_BUNDLE: &str = "/dev/umpio-ca-bundle.pem";
+
+/// `spec` with the env's CA bundle: bound read-only at [`INNER_BUNDLE`], and the variables
+/// that name it where the image sets none. Outside a build, also over each system bundle the
+/// image holds as a file (`holds`), for clients that read only that; a build step keeps its
+/// own, as a bind there makes `update-ca-certificates` fail (a rename onto a mount point).
+/// False when the spec isn't one to change.
+fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool {
+    let bind = |at: &str| {
+        json!({
+            "destination": at,
+            "type": "bind",
+            "source": shared::CA_BUNDLE,
+            "options": ["rbind", "ro", "nosuid", "nodev"],
+        })
+    };
+    let Some(o) = spec.as_object_mut() else {
+        return false;
+    };
+    let mut at = vec![INNER_BUNDLE];
+    if !build {
+        at.extend(SYSTEM_BUNDLES.into_iter().filter(|p| holds(p)));
+    }
+    let Some(mounts) = o
+        .entry("mounts")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+    else {
+        return false;
+    };
+    let taken = |p: &str, m: &[Value]| m.iter().any(|m| m["destination"] == p);
+    for p in at {
+        if !taken(p, mounts) {
+            mounts.push(bind(p));
+        }
+    }
+    let Some(env) = o
+        .get_mut("process")
+        .and_then(Value::as_object_mut)
+        .map(|p| p.entry("env").or_insert_with(|| json!([])))
+        .and_then(Value::as_array_mut)
+    else {
+        return true;
+    };
+    for name in shared::CA_VARS {
+        let prefix = format!("{name}=");
+        if !env
+            .iter()
+            .any(|v| v.as_str().is_some_and(|v| v.starts_with(&prefix)))
+        {
+            env.push(json!(format!("{prefix}{INNER_BUNDLE}")));
+        }
+    }
+    true
+}
+
+/// The container's root folder as `spec` names it, relative to its bundle.
+fn rootfs(spec: &Value, bundle: &Path) -> Option<PathBuf> {
+    let root = Path::new(spec["root"]["path"].as_str()?);
+    Some(bundle.join(root))
+}
+
+/// Give the container a `runc create` or `run` command line (`args`) makes the env's CA, as
+/// [`with_ca`] says. Best effort: a spec it can't read or write is left as it is.
+fn add_ca(args: &[String]) {
+    let Some(bundle) = bundle_of(args) else {
+        return;
+    };
+    if !Path::new(shared::CA_BUNDLE).is_file() {
+        return;
+    }
+    let file = bundle.join("config.json");
+    let Some(mut spec) = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+    else {
+        return;
+    };
+    let spec = &mut spec;
+    let root = rootfs(spec, &bundle);
+    let holds = |p: &str| {
+        root.as_ref().is_some_and(|r| {
+            std::fs::symlink_metadata(r.join(p.trim_start_matches('/'))).is_ok_and(|m| m.is_file())
+        })
+    };
+    if !with_ca(spec, build_step(&bundle), holds) {
+        return;
+    }
+    let Ok(text) = serde_json::to_vec(spec) else {
+        return;
+    };
+    let next = bundle.join("config.json.umpio");
+    if std::fs::write(&next, text).is_ok() && std::fs::rename(&next, &file).is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+}
+
+/// `runc`, as Docker's stack runs it: the CA, then Docker's runc in this process.
+#[cfg(target_os = "linux")]
+pub fn runc(args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
+    use std::os::unix::process::CommandExt;
+    let text: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    add_ca(&text);
+    let e = std::process::Command::new(format!("{DIR}/bin/runc"))
+        .arg0("runc")
+        .args(args)
+        .exec();
+    eprintln!("sandbox: run Docker's runc: {e}");
+    std::process::ExitCode::from(126)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn runc(_args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
+    eprintln!("sandbox: runc runs only on Linux");
+    std::process::ExitCode::FAILURE
+}
+
+#[cfg(target_os = "linux")]
+pub use daemon::serve;
+
+#[cfg(not(target_os = "linux"))]
+pub fn serve() -> anyhow::Result<()> {
+    anyhow::bail!("Docker inside runs only on Linux")
+}
+
+#[cfg(target_os = "linux")]
+mod daemon {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::os::unix::process::CommandExt;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use anyhow::{Context, Result};
+    use shared::identity::vars;
+
+    use super::{CONFIG, DIR, IMAGE_CONFIG, Kernel, LOG, LOG_CAP, SOCKET, config, gid_of};
+
+    /// The log both write to, capped: past [`LOG_CAP`] it moves to `.1` and starts again.
+    #[derive(Clone)]
+    struct Log(Arc<Mutex<Option<std::fs::File>>>);
+
+    impl Log {
+        fn open() -> Log {
+            Log(Arc::new(Mutex::new(Self::file(false))))
+        }
+
+        fn file(fresh: bool) -> Option<std::fs::File> {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(!fresh)
+                .write(true)
+                .truncate(fresh)
+                .open(LOG)
+                .ok()
+        }
+
+        fn write(&self, bytes: &[u8]) {
+            let Ok(mut f) = self.0.lock() else {
+                return;
+            };
+            if f.as_ref()
+                .and_then(|f| f.metadata().ok())
+                .is_some_and(|m| m.len() > LOG_CAP)
+            {
+                let _ = std::fs::rename(LOG, format!("{LOG}.1"));
+                *f = Self::file(true);
+            }
+            if let Some(f) = f.as_mut() {
+                let _ = f.write_all(bytes);
+            }
+        }
+
+        fn say(&self, line: &str) {
+            self.write(format!("umpio: {line}\n").as_bytes());
+        }
+
+        /// Copy what `from` prints into the log until it closes.
+        fn follow(&self, mut from: impl Read + Send + 'static) {
+            let log = self.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                while let Ok(n @ 1..) = from.read(&mut buf) {
+                    log.write(&buf[..n]);
+                }
+            });
+        }
+    }
+
+    fn kernel() -> Kernel {
+        // SAFETY: `uname` fills the struct it is given.
+        let mut u: libc::utsname = unsafe { std::mem::zeroed() };
+        // SAFETY: as above; the release is a NUL-terminated array within the struct.
+        let release = unsafe {
+            libc::uname(&mut u);
+            std::ffi::CStr::from_ptr(u.release.as_ptr())
+        };
+        if release.to_string_lossy().contains("gvisor") {
+            Kernel::Gvisor
+        } else if std::env::var(vars::NET).is_ok_and(|v| v == "tun") {
+            Kernel::Apple
+        } else {
+            Kernel::Linux
+        }
+    }
+
+    /// Bind Docker's socket for the env's user (its group) and root, unless a daemon holds it.
+    fn bind() -> Result<UnixListener> {
+        if UnixStream::connect(SOCKET).is_ok() {
+            anyhow::bail!("something already serves {SOCKET}");
+        }
+        let _ = std::fs::remove_file(SOCKET);
+        let listener = UnixListener::bind(SOCKET).with_context(|| format!("bind {SOCKET}"))?;
+        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        let uid = std::env::var(vars::UID).unwrap_or_else(|_| "1000".into());
+        let gid = gid_of(&passwd, &uid).unwrap_or(0);
+        std::os::unix::fs::chown(SOCKET, Some(0), Some(gid))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o660))?;
+        }
+        Ok(listener)
+    }
+
+    /// Block until a client waits on `listener`.
+    fn wait_for_client(listener: &UnixListener) -> Result<()> {
+        let mut p = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        loop {
+            // SAFETY: one valid pollfd.
+            match unsafe { libc::poll(&mut p, 1, -1) } {
+                1.. => return Ok(()),
+                _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {
+                    if STOPPING.load(Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                }
+                _ => {
+                    return Err(std::io::Error::last_os_error()).context("wait on Docker's socket");
+                }
+            }
+        }
+    }
+
+    /// Turn away the clients waiting on `listener`: a daemon that just failed won't serve them.
+    fn turn_away(listener: &UnixListener) {
+        if listener.set_nonblocking(true).is_ok() {
+            while listener.accept().is_ok() {}
+            let _ = listener.set_nonblocking(false);
+        }
+    }
+
+    /// Run `argv` from Docker's folder, its output to the log.
+    fn run(log: &Log, argv: &[&str]) {
+        match Command::new(argv[0]).args(&argv[1..]).output() {
+            Ok(o) if o.status.success() => {}
+            Ok(o) => {
+                log.say(&format!("{} failed:", argv.join(" ")));
+                log.write(&o.stderr);
+            }
+            Err(e) => log.say(&format!("{}: {e}", argv[0])),
+        }
+    }
+
+    /// What the kernel needs before dockerd's first start, once.
+    fn prepare(log: &Log, kernel: Kernel) {
+        if kernel == Kernel::Gvisor {
+            let iptables = format!("{DIR}/sbin/iptables-legacy");
+            let rule = |op: &'static str| {
+                let pool = shared::DOCKER_POOL;
+                [
+                    iptables.as_str(),
+                    "-t",
+                    "nat",
+                    op,
+                    "POSTROUTING",
+                    "-s",
+                    pool,
+                    "!",
+                    "-d",
+                    pool,
+                    "-j",
+                    "MASQUERADE",
+                ]
+            };
+            let has = Command::new(&iptables)
+                .args(&rule("-C")[1..])
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if !has {
+                run(log, &rule("-A"));
+            }
+        }
+        if kernel == Kernel::Apple && remount_rw("/proc/sys").is_err() {
+            log.say("/proc/sys stays read-only: dockerd may not set an inner container's sysctls");
+        }
+        delegate_cgroups(log);
+    }
+
+    /// Mount `at` read-write again, as a bind mount or as its filesystem.
+    fn remount_rw(at: &str) -> std::io::Result<()> {
+        let path = std::ffi::CString::new(at)?;
+        for flags in [libc::MS_REMOUNT | libc::MS_BIND, libc::MS_REMOUNT] {
+            // SAFETY: a valid path; no source, type or data.
+            let r = unsafe {
+                libc::mount(
+                    std::ptr::null(),
+                    path.as_ptr(),
+                    std::ptr::null(),
+                    flags,
+                    std::ptr::null(),
+                )
+            };
+            if r == 0 && !read_only(&path) {
+                return Ok(());
+            }
+        }
+        Err(std::io::Error::last_os_error())
+    }
+
+    fn read_only(path: &std::ffi::CStr) -> bool {
+        // SAFETY: `statvfs` fills the struct it is given.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: as above, with a valid path.
+        unsafe { libc::statvfs(path.as_ptr(), &mut s) == 0 && s.f_flag & libc::ST_RDONLY != 0 }
+    }
+
+    /// On cgroup v2, a cgroup that holds processes can't hand its controllers down, and runc
+    /// makes a cgroup per inner container: the env's processes go to a child first, as
+    /// Docker's own docker-in-docker does.
+    fn delegate_cgroups(log: &Log) {
+        let cg = Path::new("/sys/fs/cgroup");
+        let control = cg.join("cgroup.subtree_control");
+        let Ok(now) = std::fs::read_to_string(&control) else {
+            return;
+        };
+        if !now.trim().is_empty()
+            || std::fs::OpenOptions::new()
+                .write(true)
+                .open(&control)
+                .is_err()
+        {
+            return;
+        }
+        let init = cg.join("init");
+        let _ = std::fs::create_dir_all(&init);
+        let procs = std::fs::read_to_string(cg.join("cgroup.procs")).unwrap_or_default();
+        for pid in procs.lines() {
+            let _ = std::fs::write(init.join("cgroup.procs"), pid);
+        }
+        let controllers =
+            std::fs::read_to_string(cg.join("cgroup.controllers")).unwrap_or_default();
+        let enable: Vec<String> = controllers
+            .split_whitespace()
+            .map(|c| format!("+{c}"))
+            .collect();
+        if std::fs::write(&control, enable.join(" ")).is_err() {
+            log.say("the env's cgroup controllers stay with it: inner containers get no limits");
+        }
+    }
+
+    /// dockerd while it runs, for [`on_term`].
+    static CHILD: AtomicI32 = AtomicI32::new(0);
+    static STOPPING: AtomicBool = AtomicBool::new(false);
+
+    /// The env stops (init.sh passes its TERM on): dockerd stops its containers first, so a
+    /// database closes its files, and the helper ends once it has.
+    extern "C" fn on_term(_: libc::c_int) {
+        STOPPING.store(true, Ordering::SeqCst);
+        let pid = CHILD.load(Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: `kill` is async-signal-safe.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+
+    /// [`on_term`] for TERM and INT, without `SA_RESTART`, so the wait for a client ends.
+    fn handle_term() {
+        // SAFETY: a handler that makes only async-signal-safe calls.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_term as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+            libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        }
+    }
+
+    /// What a daemon killed with its container left in `/run`, which the root filesystem
+    /// keeps across a restart: its pid files would name processes of the new start.
+    const STALE: [&str; 3] = ["/var/run/docker.pid", "/var/run/docker", "/run/containerd"];
+
+    /// Start dockerd with `listener` as its socket and wait for it to end.
+    fn dockerd(log: &Log, listener: &UnixListener, kernel: Kernel) -> Result<()> {
+        let image = std::fs::read_to_string(IMAGE_CONFIG).ok();
+        if let Some(dir) = Path::new(CONFIG).parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(
+            CONFIG,
+            serde_json::to_vec_pretty(&config(image.as_deref(), kernel))?,
+        )?;
+        // Docker's resolver for its own networks sets rules in each container's namespace,
+        // which on gVisor only legacy iptables can.
+        let legacy = if kernel == Kernel::Gvisor {
+            format!("{DIR}/legacy:")
+        } else {
+            String::new()
+        };
+        let path = format!(
+            "{DIR}/wrap:{legacy}{DIR}/sbin:{DIR}/bin:{}",
+            shared::ROOT_PATH
+        );
+        let fd = listener.as_raw_fd();
+        let mut c = Command::new("/bin/sh");
+        // systemd's socket passing: fd 3, and LISTEN_PID naming the process that takes it.
+        c.args([
+            "-c",
+            r#"LISTEN_PID=$$ exec "$0" "$@""#,
+            &format!("{DIR}/bin/dockerd"),
+            "-H",
+            "fd://",
+            "--config-file",
+            CONFIG,
+        ])
+        .env("PATH", path)
+        .env("LISTEN_FDS", "1")
+        .env_remove("LISTEN_FDNAMES")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            c.pre_exec(move || {
+                if fd == 3 {
+                    let flags = libc::fcntl(3, libc::F_GETFD);
+                    if flags < 0 || libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(fd, 3) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = c.spawn().context("start dockerd")?;
+        CHILD.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
+        if STOPPING.load(Ordering::SeqCst) {
+            // SAFETY: as in `on_term`, for a stop that came while it started.
+            unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+        }
+        if let Some(out) = child.stdout.take() {
+            log.follow(out);
+        }
+        if let Some(err) = child.stderr.take() {
+            log.follow(err);
+        }
+        let status = child.wait();
+        CHILD.store(0, Ordering::SeqCst);
+        log.say(&format!("dockerd ended ({})", status?));
+        Ok(())
+    }
+
+    pub fn serve() -> Result<()> {
+        let log = Log::open();
+        let kernel = kernel();
+        handle_term();
+        for p in STALE {
+            let _ = std::fs::remove_dir_all(p).or_else(|_| std::fs::remove_file(p));
+        }
+        let listener = bind()?;
+        log.say(&format!("holding {SOCKET} ({kernel:?})"));
+        let mut prepared = false;
+        loop {
+            wait_for_client(&listener)?;
+            if STOPPING.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if !prepared {
+                prepare(&log, kernel);
+                prepared = true;
+            }
+            let started = Instant::now();
+            if let Err(e) = dockerd(&log, &listener, kernel) {
+                log.say(&format!("{e:#}"));
+            }
+            if STOPPING.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            if started.elapsed() < Duration::from_secs(10) {
+                turn_away(&listener);
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(s: &str) -> Vec<String> {
+        s.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn the_bundle_is_read_only_from_a_create_or_run_after_the_global_options() {
+        let b = |s: &str| bundle_of(&args(s));
+        assert_eq!(
+            b("--root /run/runc --log /x.log --log-format json create --bundle /b/c id"),
+            Some(PathBuf::from("/b/c"))
+        );
+        assert_eq!(
+            b("--systemd-cgroup run -b /b id"),
+            Some(PathBuf::from("/b"))
+        );
+        assert_eq!(b("create --bundle=/b id"), Some(PathBuf::from("/b")));
+        assert_eq!(b("run --detach id"), Some(PathBuf::from(".")));
+        assert_eq!(b("start id"), None);
+        // A value of a global option is no command.
+        assert_eq!(b("--root create start create"), None);
+        assert_eq!(b("--log run delete run"), None);
+        assert_eq!(b(""), None);
+    }
+
+    #[test]
+    fn a_build_step_is_one_of_buildkits_bundles() {
+        assert!(build_step(Path::new(
+            "/var/lib/docker/buildkit/executor/abc"
+        )));
+        assert!(!build_step(Path::new(
+            "/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby/abc"
+        )));
+        assert!(!build_step(Path::new("/var/lib/docker/buildkitx/abc")));
+    }
+
+    #[test]
+    fn a_container_gets_the_bundle_and_the_variables_the_image_lacks() {
+        let mut spec = json!({
+            "root": { "path": "rootfs" },
+            "process": { "env": ["PATH=/bin", "SSL_CERT_FILE=/own.pem"] },
+            "mounts": [{ "destination": "/proc", "type": "proc", "source": "proc" }],
+        });
+        let holds = |p: &str| p == "/etc/ssl/certs/ca-certificates.crt";
+        assert!(with_ca(&mut spec, false, holds));
+        let at: Vec<&str> = spec["mounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["destination"].as_str())
+            .collect();
+        assert_eq!(
+            at,
+            ["/proc", INNER_BUNDLE, "/etc/ssl/certs/ca-certificates.crt"]
+        );
+        let env: Vec<&str> = spec["process"]["env"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(env.contains(&"SSL_CERT_FILE=/own.pem"), "{env:?}");
+        assert!(!env.contains(&format!("SSL_CERT_FILE={INNER_BUNDLE}").as_str()));
+        assert!(env.contains(&format!("NODE_EXTRA_CA_CERTS={INNER_BUNDLE}").as_str()));
+        assert_eq!(env.len(), 2 + shared::CA_VARS.len() - 1);
+        // Run again, nothing is added twice.
+        let before = spec.clone();
+        assert!(with_ca(&mut spec, false, holds));
+        assert_eq!(spec, before);
+        let bind = &spec["mounts"][1];
+        assert_eq!(bind["source"], shared::CA_BUNDLE);
+        assert_eq!(bind["options"], json!(["rbind", "ro", "nosuid", "nodev"]));
+    }
+
+    #[test]
+    fn a_build_step_keeps_its_system_bundle() {
+        let mut spec = json!({ "root": { "path": "/r" }, "process": {} });
+        assert!(with_ca(&mut spec, true, |_| true));
+        assert_eq!(spec["mounts"].as_array().unwrap().len(), 1);
+        assert_eq!(spec["mounts"][0]["destination"], INNER_BUNDLE);
+        assert_eq!(
+            spec["process"]["env"].as_array().unwrap().len(),
+            shared::CA_VARS.len()
+        );
+        assert!(!with_ca(&mut json!([]), false, |_| true));
+    }
+
+    #[test]
+    fn the_root_folder_is_the_bundles_unless_absolute() {
+        let spec = json!({ "root": { "path": "rootfs" } });
+        assert_eq!(
+            rootfs(&spec, Path::new("/b")),
+            Some(PathBuf::from("/b/rootfs"))
+        );
+        let spec = json!({ "root": { "path": "/elsewhere" } });
+        assert_eq!(
+            rootfs(&spec, Path::new("/b")),
+            Some(PathBuf::from("/elsewhere"))
+        );
+    }
+
+    #[test]
+    fn the_daemon_keeps_the_images_config_and_takes_the_socket_from_here() {
+        let image = r#"{"hosts":["tcp://0.0.0.0:2375"],"registry-mirrors":["https://m"],
+            "log-driver":"local","features":{"containerd-snapshotter":true}}"#;
+        let c = config(Some(image), Kernel::Linux);
+        assert!(c.get("hosts").is_none());
+        assert_eq!(c["registry-mirrors"], json!(["https://m"]));
+        assert_eq!(c["log-driver"], "local");
+        assert!(c.get("log-opts").is_none());
+        assert_eq!(c["features"]["containerd-snapshotter"], true);
+        assert_eq!(c["default-address-pools"][0]["base"], shared::DOCKER_POOL);
+        assert!(c.get("iptables").is_none());
+
+        for broken in [None, Some("not json"), Some("[1]")] {
+            let c = config(broken, Kernel::Gvisor);
+            assert_eq!(c["iptables"], false);
+            assert_eq!(c["ip6tables"], false);
+            assert_eq!(c["log-opts"]["max-size"], "10m");
+            assert_eq!(c["features"]["containerd-snapshotter"], false);
+        }
+    }
+
+    #[test]
+    fn the_sockets_group_is_the_users() {
+        let passwd = "root:x:0:0::/root:/bin/sh\ndev:x:1000:1001::/home/dev:/bin/bash\nbad:x\n";
+        assert_eq!(gid_of(passwd, "1000"), Some(1001));
+        assert_eq!(gid_of(passwd, "1002"), None);
+    }
+}

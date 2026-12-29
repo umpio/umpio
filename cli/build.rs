@@ -31,7 +31,7 @@ fn check(json: &str) -> Result<(), String> {
     if images.values().any(|r| !r.is_string()) {
         return Err("every image reference is a string".into());
     }
-    for c in ["gate", "vault", "tools", "base"] {
+    for c in ["gate", "vault", "tools", "base", "docker"] {
         match images.get(c).and_then(|r| r.as_str()) {
             Some(r) if r.contains("@sha256:") => {}
             _ => return Err(format!("`{c}` is not pinned by digest")),

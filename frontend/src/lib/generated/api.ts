@@ -186,6 +186,10 @@ export type EnvDetail = {
   sudo: boolean;
   /** Its dev container was made the other way and takes `sudo` when made anew. */
   sudo_needs_recreate: boolean;
+  /** Whether it runs Docker inside, as its config says (`umpio docker`). */
+  docker: boolean;
+  /** Its dev container was made the other way and takes `docker` when made anew. */
+  docker_needs_recreate: boolean;
   /** Its own file says every stop first pulls its files into its folders, unreviewed. */
   pull_on_stop: boolean;
   /** Its last unattended pull. */

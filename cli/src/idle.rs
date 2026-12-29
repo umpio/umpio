@@ -10,13 +10,16 @@ use crate::names;
 
 pub const DEFAULT: &str = "30m";
 
-/// Daemons that outlive the session that started them and mean nothing on their own.
+/// Daemons that outlive the session that started them and mean nothing on their own: Docker's
+/// too, whose containers count.
 const LINGERING: &[&str] = &[
     "gpg-agent",
     "ssh-agent",
     "keyboxd",
     "dirmngr",
     "dbus-daemon",
+    "dockerd",
+    "containerd",
 ];
 
 /// What marks, in its environment, a process the CLI itself keeps in the dev container (the
@@ -102,12 +105,17 @@ pub fn limit(global: &GlobalConfig, cfg: &EnvConfig) -> Option<Duration> {
 /// What runs in the env's dev container besides its init.
 pub fn activity(ctx: &Ctx, env: &str) -> anyhow::Result<Vec<String>> {
     let out = ctx.rt.pipe_sh(&names::dev(env), "0", PROCESSES, b"")?;
-    Ok(out
+    Ok(counted(&out))
+}
+
+/// What of the processes [`PROCESSES`] listed counts as activity.
+fn counted(listed: &str) -> Vec<String> {
+    listed
         .lines()
         .map(str::trim)
         .filter(|c| !c.is_empty() && !LINGERING.contains(c))
         .map(str::to_string)
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -174,6 +182,27 @@ mod tests {
         assert!(listed(&held).is_empty());
         held.push((52, 51, "claude", &[]));
         assert_eq!(listed(&held), ["claude"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_running_nothing_is_no_activity_and_its_containers_are() {
+        let docker = [
+            (1, 0, "init.sh", &[][..]),
+            (5, 1, "sandbox", &[]),
+            (6, 5, "dockerd", &[]),
+            (7, 6, "containerd", &[]),
+        ];
+        assert!(counted(&listed(&docker).join("\n")).is_empty());
+        let mut running = docker.to_vec();
+        running.extend([
+            (20, 1, "containerd-shim", &[][..]),
+            (21, 20, "redis-server", &[]),
+        ]);
+        assert_eq!(
+            counted(&listed(&running).join("\n")),
+            ["containerd-shim", "redis-server"]
+        );
     }
 
     #[cfg(unix)]

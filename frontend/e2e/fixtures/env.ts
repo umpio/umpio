@@ -257,6 +257,8 @@ export default {
   isolation: "gVisor: its own user-space kernel (builds about 1.6× slower)",
   sudo: true,
   sudo_needs_recreate: false,
+  docker: false,
+  docker_needs_recreate: false,
   pull_on_stop: false,
   shares: [],
   shares_to: [],

@@ -447,7 +447,13 @@ credentials = ["anthropic"]
         assert_eq!(cfg.allow[0].id.as_deref(), Some("project-1"));
         assert_eq!(cfg.install.packages, ["libpq-dev"]);
         assert_eq!(cfg.install.tools["java"].as_str(), Some("21"));
-        let needs = crate::needs::snippets("web", &p.needs, &cfg, &Default::default());
+        let needs = crate::needs::snippets(
+            "web",
+            &p.needs,
+            &cfg,
+            &Default::default(),
+            &Default::default(),
+        );
         assert_eq!(needs.len(), 2);
         assert!(needs[0].contains("repos = [\"acme/web\"]"));
     }

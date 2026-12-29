@@ -15,8 +15,9 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
   tokens, whose reach umpio can't check. Needs a guided App setup (the manifest flow) first.
 - **Install windows bound to the installer:** a per-run proxy credential, so other processes
   can't use the window.
-- **Container hardening:** `nosuid,nodev` mounts, user namespaces on Docker; tunnel rules
-  check the SNI inside the tunnel; client credentials stripped on every host.
+- **Docker without Sysbox removed in 0.10,** with `[resources] oci_runtime`.
+- **Container hardening:** `nosuid,nodev` mounts; tunnel rules check the SNI inside the tunnel;
+  client credentials stripped on every host.
 - **Plain HTTP inside a CONNECT** inspected as the gate inspects HTTP, instead of denied with
   the tunnel rule that would pass it.
 - **gVisor on Linux** set up by `umpio setup`.
@@ -51,8 +52,8 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Repo access, one question per account:** one token question per GitHub owner or Azure
   DevOps organization (naming the repos it reaches), and one review of all the answers before
   any is written.
-- **Services that come back:** a command on every start (a database after `up` or an idle
-  stop), then sidecars.
+- **Services that come back:** a compose file brought up in a Docker env on every start
+  (`[services]`), its services reachable from the env by name.
 - **Private networks between envs:** envs you put on one network reach each other's servers
   by name (an API in one, its client in another); `umpio status` names who reaches whom.
 - **More company proxies:** HTTPS and SOCKS proxies, a failover list, and PAC files umpio
@@ -91,8 +92,11 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **More ecosystems verified, in CI:** Maven, Gradle, Bundler, Composer, bun, deno, pipenv,
   pdm, hatch, conda, .NET, each run end to end with detection from its files; a job per
   toolchain.
-- **Containers in an env** (testcontainers, compose), after checking what gVisor allows.
+- **Docker offered at `init`** where a compose file, a devcontainer's Docker feature or a
+  Testcontainers dependency shows the project uses it.
 - **`devcontainer.json` read at `init`:** image, features, `postCreateCommand`, `forwardPorts`.
+- **Private registries:** `[[credentials.registry]]`, whose token the vault mints and the gate
+  adds on the listed repositories; presets for quay, mcr and gcr.
 - **Model gateways:** Bedrock, Vertex, Azure OpenAI.
 - **Your MCP servers** with their tokens in the vault (`[mcp.<name>]`).
 - **Agents verified end to end:** GitHub Copilot CLI (hosts, paths, briefing file), Antigravity

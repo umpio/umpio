@@ -177,6 +177,8 @@ pub mod vars {
     pub const UID: &str = env_var!("UID");
     /// `off` on a dev container made with `sudo = false`.
     pub const SUDO: &str = env_var!("SUDO");
+    /// `on` on a dev container made with `docker = true`: init.sh starts `sandbox dockerd`.
+    pub const DOCKER: &str = env_var!("DOCKER");
     /// `tun` on a dev container without a network card (Apple).
     pub const NET: &str = env_var!("NET");
     /// `startup`: init.sh closes the container's output once ready (Apple).

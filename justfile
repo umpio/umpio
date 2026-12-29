@@ -35,11 +35,12 @@ link-dev:
     mkdir -p ~/.local/bin
     ln -sfn "{{target}}/debug/umpio" ~/.local/bin/umpio-dev
 
-# Build the gate, vault, tools and base images where the CLI runs them.
+# Build the gate, vault, tools, docker and base images where the CLI runs them.
 images:
     {{runtime}} build {{builder}} -f Containerfile --target gate -t localhost/umpio-gate:dev .
     {{runtime}} build {{builder}} -f Containerfile --target vault -t localhost/umpio-vault:dev .
     {{runtime}} build {{builder}} -f Containerfile --target tools -t localhost/umpio-tools:dev .
+    {{runtime}} build {{builder}} -f Containerfile --target docker -t localhost/umpio-docker:dev .
     {{runtime}} build {{builder}} -f image/Containerfile -t localhost/umpio-base:dev image
 
 # libghostty-vt, which the sandbox helper links on Linux (`tools/libghostty.sh`), into

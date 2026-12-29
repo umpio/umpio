@@ -33,7 +33,7 @@ these limits:
 
 | trusted (TCB) | untrusted |
 | --- | --- |
-| the host OS and user, the `umpio` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content |
+| the host OS and user, the `umpio` binary | everything inside the dev container: dependencies, build scripts, extensions, agents, the repository content, a Docker daemon and its images |
 | the container runtime and its VM | anything the sandbox prints or writes |
 | the gate and vault containers | text in access requests (shown as untrusted in the UI and CLI) |
 | secret sources (1Password, keyring, OpenBao) | a repository's `umpio.toml`, an archive to import |
@@ -370,10 +370,12 @@ container has its own user ID range, and none of it maps to the VM user that own
 vault and the other envs. umpio's VM mounts none of your folders (`umpio doctor` checks).
 `isolation = "container"` leaves the VM's kernel as the boundary.
 
-With Docker, dev containers are plain containers, in Docker's VM (which shares your folders) or
+With Docker under Sysbox, each dev container has a user namespace of its own, so root in the
+sandbox is an unprivileged user of Docker's host. On a Docker without Sysbox, where envs run
+until 0.10, dev containers are plain containers, in Docker's VM (which shares your folders) or
 on a Linux host, unless gVisor is registered and the env sets `oci_runtime = "runsc"` under
-`[resources]`. Root in the sandbox is root in a container of Docker's. On Apple's `container`
-every container is a VM, and the dev VM's only link is a tun device to its gate.
+`[resources]`. Root in the sandbox is then root in a container of Docker's. On Apple's
+`container` every container is a VM, and the dev VM's only link is a tun device to its gate.
 
 Root in the dev container holds podman's default capabilities only, on every runtime, so it
 can't open raw sockets or make device nodes. Docker adds sudo's audit capability, and Apple
@@ -384,11 +386,23 @@ self-test fails an env where the user can change root's programs. An approved in
 package's scripts as root, and it names a package from the image's sources, never a file or
 URL.
 
+An env with [Docker inside](docs/guides/docker.md) is the exception: its dev container holds
+every capability, so that the daemon can make containers and their networks. They are
+capabilities inside the env's isolation: in gVisor's kernel, which holds none on the VM's
+(there the env can also open raw and packet sockets), in Apple's VM, or in the env's own user
+namespace under podman's `isolation = "container"` and Sysbox. With them, root reaches more of
+the kernel code that a user namespace gates, such as mounts and netfilter. Under
+`isolation = "container"` that is the kernel of umpio's VM, which holds every env and the
+vault, and the dev container runs as SELinux's `container_engine_t`, which is looser than
+`container_t`. Docker can't go with `sudo = false`, because the daemon's socket is root in the
+env. An inner container binds only what the dev container sees.
+
 An escape from gVisor or a plain container lands in umpio's VM as the env's unprivileged IDs.
 One more kernel exploit there reaches the other envs and the vault, and, through podman's
 network helper, this machine's loopback services and the helper's API, which can publish a port
 here. On Linux there is no VM and gVisor is the boundary to the host, so install `runsc`. With
-Docker and no gVisor, one kernel exploit lands as root in Docker's VM, or on a Linux host. On
+Docker and neither Sysbox nor gVisor, one kernel exploit lands as root in Docker's VM, or on a
+Linux host. On
 Apple's `container` an escape must break out through Apple's virtualization.
 
 ### Requests and approval
@@ -462,8 +476,11 @@ editor extensions run outside the sandbox, so keep them minimal.
 ### Availability
 
 A repository cloned in an env can fill the disk that the other envs and the vault share, which
-is a risk to their availability but not to their isolation. Code in the sandbox can hold all of
-its gate's connections, which stops only its own env ([limits](docs/how-it-works.md#limits)).
+is a risk to their availability but not to their isolation, and so can a Docker env's images.
+On Apple's `container`, root in a Docker env can make the VM's console devices again, which
+Apple's runtime logs on the Mac without a cap, so a Docker env there can fill the Mac's disk.
+Code in the sandbox can hold all of its gate's connections, which stops only its own env
+([limits](docs/how-it-works.md#limits)).
 An HTTP/2 client that resets streams as fast as it opens them is cut off. The event queue,
 cached certificates and the gate's, vault's and dev container's logs stay bounded.
 

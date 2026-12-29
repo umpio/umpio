@@ -254,6 +254,22 @@ EOF
   su -s /bin/sh "$USER_NAME" -c "$T/bin/sandbox ssh-agent >/dev/null 2>&1 &" 2>/dev/null || true
 fi
 
+# --- Docker (`docker = true`): the daemon starts at its socket's first connection ----------
+if [ "${UMPIO_DOCKER:-}" = on ] && [ -x "$T/docker/bin/dockerd" ]; then
+  mkdir -p /usr/local/bin /usr/local/lib/docker/cli-plugins
+  ln -sf "$T/docker/bin/docker" /usr/local/bin/docker
+  for p in "$T"/docker/cli-plugins/docker-*; do
+    ln -sf "$p" /usr/local/lib/docker/cli-plugins/
+  done
+  ln -sf "$T/docker/cli-plugins/docker-compose" /usr/local/bin/docker-compose
+  rm -f /var/run/docker.sock
+  "$T/bin/sandbox" dockerd </dev/null >/dev/null 2>&1 &
+  DOCKERD=$!
+  i=0
+  while [ ! -S /var/run/docker.sock ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -S /var/run/docker.sock ] || log "warning: Docker's socket did not appear; see /var/log/umpio-dockerd.log"
+fi
+
 # --- helper and agent briefing ------------------------------------------------------------
 ln -sf "$T/bin/sandbox" /usr/local/bin/sandbox 2>/dev/null || true
 mkdir -p /etc/claude-code
@@ -283,11 +299,13 @@ log "ready (user $USER_NAME, env ${UMPIO_ENV:-?})"
 # A runtime that keeps the container's output uncapped (Apple's) gets nothing more: no process
 # keeps it open, so root in the sandbox can't write to it through /proc either. Its /dev is the
 # VM's, whose consoles the runtime logs uncapped on the host: their nodes go, and the container
-# lacks MKNOD to make them again.
+# lacks MKNOD to make them again, unless it runs Docker (SECURITY.md, Availability).
 if [ "${UMPIO_OUTPUT:-}" = startup ]; then
   rm -f /dev/console /dev/kmsg /dev/hvc[0-9]* /dev/tty[0-9]* /dev/ttyS[0-9]* /dev/ttyAMA[0-9]*
   exec </dev/null >/dev/null 2>&1
 fi
 
-trap 'exit 0' TERM INT
+# A Docker env's daemon stops its containers before the env goes, so a database closes its
+# files.
+trap '[ -n "${DOCKERD:-}" ] && kill -TERM "$DOCKERD" 2>/dev/null && wait "$DOCKERD"; exit 0' TERM INT
 while :; do sleep 3600 & wait $!; done

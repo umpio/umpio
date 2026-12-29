@@ -303,6 +303,7 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             ..
         } => c::pull_on_stop(&env(e.env)?, on == OnOff::On),
         Cmd::Sudo { e, state } => c::sudo(&env(e.env)?, state == OnOff::On),
+        Cmd::Docker { e, state } => c::docker(&env(e.env)?, state == OnOff::On),
         Cmd::Pull {
             e,
             to,

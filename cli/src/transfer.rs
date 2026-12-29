@@ -1173,7 +1173,7 @@ fn clear_leftovers(ctx: &Ctx, name: &str) -> Result<()> {
         );
     }
     let vols = volumes(&ctx.rt)?;
-    if let Some(v) = ["work", "home", "tools", "gate", "shares", "served"]
+    if let Some(v) = names::VOLUMES
         .map(|w| names::volume(name, w))
         .into_iter()
         .find(|v| vols.contains(v))

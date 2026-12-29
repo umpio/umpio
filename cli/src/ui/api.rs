@@ -597,6 +597,10 @@ struct EnvDetail {
     sudo: bool,
     /// Its dev container was made the other way and takes `sudo` when made anew.
     sudo_needs_recreate: bool,
+    /// Whether it runs Docker inside, as its config says (`umpio docker`).
+    docker: bool,
+    /// Its dev container was made the other way and takes `docker` when made anew.
+    docker_needs_recreate: bool,
     /// Its own file says every stop first pulls its files into its folders, unreviewed.
     pull_on_stop: bool,
     /// Its last unattended pull.
@@ -643,8 +647,12 @@ fn env_detail_of(
         &p.cfg.baseline,
     );
     let sudo = p.cfg.sudo(&ctx.global);
-    let sudo_needs_recreate =
-        dev != "absent" && env::made_without_sudo(&ctx.rt, &name) == Some(sudo);
+    let docker = p.cfg.docker(&ctx.global);
+    let made = (dev != "absent")
+        .then(|| env::made_with(&ctx.rt, &name))
+        .flatten();
+    let sudo_needs_recreate = made.is_some_and(|(off, _)| off == sudo);
+    let docker_needs_recreate = made.is_some_and(|(_, on)| on != docker);
     let shares = crate::shares::lines(&ctx.paths, &name, &p.cfg, dev == "running");
     let shares_to = crate::shares::sent_from(&ctx.paths, &name)
         .into_iter()
@@ -657,6 +665,8 @@ fn env_detail_of(
         isolation,
         sudo,
         sudo_needs_recreate,
+        docker,
+        docker_needs_recreate,
         pull_on_stop: e.file().is_ok_and(crate::autopull::sets),
         last_pull: crate::autopull::last(&ctx.paths, &name),
         path: p.path.display().to_string(),
@@ -1324,7 +1334,7 @@ mod tests {
 
         let detail = env_detail_of(&ctx, &cache, "e".into()).unwrap();
         assert_eq!((detail.dev.as_str(), detail.error), ("running", None));
-        // The gate's status, and the label its dev container was made with (`sudo`).
+        // The gate's status, and the labels its dev container was made with, in one look.
         let calls = crate::runtime::calls(d);
         let looks: Vec<&String> = calls
             .iter()
@@ -1333,7 +1343,9 @@ mod tests {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert!(calls[0].contains(r#"{"op":"status""#), "{calls:?}");
         assert!(
-            looks.len() == 1 && looks[0].contains(names::LABEL_SUDO),
+            looks.len() == 1
+                && looks[0].contains(names::LABEL_SUDO)
+                && looks[0].contains(names::LABEL_DOCKER),
             "{calls:?}"
         );
         assert_eq!(reads::take(), file(1));

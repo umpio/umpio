@@ -366,37 +366,67 @@ pub fn wrapper_release(runtime: &str) -> Option<&str> {
 /// about 3 to 5 KB of the sandbox's memory and a descriptor for each file it walked.
 pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=100000";
 
-/// The wrapper script around `runsc` at `runsc`.
-pub fn runsc_wrapper(runsc: &str) -> String {
-    format!("#!/bin/sh\nexec {runsc} {RUNSC_FLAGS} \"$@\"\n")
+/// What a Docker env's sandbox adds: raw sockets for dockerd, and packets it writes itself, for
+/// the ARP Docker 28 and later sends on its bridges.
+pub const RUNSC_DOCKER_FLAGS: &str = "--net-raw --allow-packet-socket-write";
+
+/// The wrapper script around `runsc` at `runsc`; with `docker`, a Docker env's.
+pub fn runsc_wrapper(runsc: &str, docker: bool) -> String {
+    let more = if docker {
+        format!(" {RUNSC_DOCKER_FLAGS}")
+    } else {
+        String::new()
+    };
+    format!("#!/bin/sh\nexec {runsc} {RUNSC_FLAGS}{more} \"$@\"\n")
 }
 
-/// Where the flags the runsc wrapper was last written with are kept.
+/// Where Docker envs' wrapper is: beside `wrapper`, the others'.
+pub fn docker_wrapper(wrapper: &str) -> String {
+    format!("{wrapper}-docker")
+}
+
+/// The others' wrapper beside `runtime`, which may be a Docker env's.
+fn plain_wrapper(runtime: &str) -> &str {
+    runtime.strip_suffix("-docker").unwrap_or(runtime)
+}
+
+/// Where the flags the runsc wrappers were last written with are kept.
 fn wrapper_flags(paths: &crate::paths::Paths) -> PathBuf {
     paths.data.join("runsc-flags")
 }
 
-/// Record that the runsc wrapper now carries [`RUNSC_FLAGS`].
+/// What [`wrapper_flags`] holds once both wrappers carry today's flags.
+fn flags_record() -> String {
+    format!("{RUNSC_FLAGS}\n{RUNSC_DOCKER_FLAGS}")
+}
+
+/// Record that the runsc wrappers now carry [`RUNSC_FLAGS`] and [`RUNSC_DOCKER_FLAGS`].
 pub fn wrapper_written(paths: &crate::paths::Paths) -> Result<()> {
     std::fs::create_dir_all(&paths.data)?;
-    std::fs::write(wrapper_flags(paths), RUNSC_FLAGS)?;
+    std::fs::write(wrapper_flags(paths), flags_record())?;
     Ok(())
 }
 
-/// Write the runsc wrapper at `runtime` again where it is umpio's own (in umpio's VM, or
-/// setup's in this machine's data folder) and an older umpio wrote it: podman keeps a
-/// container's runtime path, so the next start of a gVisor container takes the flags. A call
-/// into the VM once per change of [`RUNSC_FLAGS`].
+/// Write the runsc wrapper at `runtime`, and the Docker envs' beside it, again where they are
+/// umpio's own (in umpio's VM, or setup's in this machine's data folder) and an older umpio
+/// wrote them: podman keeps a container's runtime path, so the next start of a gVisor container
+/// takes the flags. A call into the VM once per change of the flags.
 pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str) -> Result<()> {
-    if std::fs::read_to_string(wrapper_flags(paths)).is_ok_and(|f| f == RUNSC_FLAGS) {
+    if std::fs::read_to_string(wrapper_flags(paths)).is_ok_and(|f| f == flags_record()) {
         return Ok(());
     }
+    let runtime = plain_wrapper(runtime);
     let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
     if is_umpio(rt.connection.as_deref()) && umpio_wrapper(runtime) {
         write_wrapper(&rt.bin, runtime)?;
     } else if Path::new(runtime) == local {
-        if let Some(want) = rewritten(&std::fs::read_to_string(&local)?) {
-            std::fs::write(&local, want)?;
+        let script = std::fs::read_to_string(&local)?;
+        let docker = PathBuf::from(docker_wrapper(runtime));
+        for (at, want) in [(&local, false), (&docker, true)] {
+            let now = std::fs::read_to_string(at).unwrap_or_default();
+            if let Some(want) = rewritten(&script, want).filter(|w| *w != now) {
+                write_local(at, &want)?;
+            }
         }
     } else {
         return Ok(());
@@ -404,15 +434,25 @@ pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str)
     wrapper_written(paths)
 }
 
-/// Wrapper `script` as [`runsc_wrapper`] writes it now, around the same `runsc`, if it isn't.
-fn rewritten(script: &str) -> Option<String> {
+/// Wrapper `script`'s `runsc` in a wrapper as [`runsc_wrapper`] writes it now.
+fn rewritten(script: &str, docker: bool) -> Option<String> {
     let runsc = script
         .lines()
         .find_map(|l| l.strip_prefix("exec "))?
         .split(' ')
         .next()?;
-    let want = runsc_wrapper(runsc);
-    (want != script).then_some(want)
+    Some(runsc_wrapper(runsc, docker))
+}
+
+/// Write a wrapper on this machine, runnable.
+pub fn write_local(at: &Path, script: &str) -> Result<()> {
+    std::fs::write(at, script)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
 }
 
 /// Intermediate ID where the dev container of env `octet` starts its user namespace: each env
@@ -793,21 +833,25 @@ pub fn prepare(bin: &str) -> Result<()> {
     write_wrapper(bin, &runsc_path())
 }
 
-/// Write umpio's wrapper at `wrapper`, around the `runsc` in its folder.
+/// Write umpio's wrapper at `wrapper`, and the Docker envs' beside it, around the `runsc` in
+/// their folder.
 fn write_wrapper(bin: &str, wrapper: &str) -> Result<()> {
     let dir = Path::new(wrapper)
         .parent()
         .and_then(Path::to_str)
         .unwrap_or_default();
-    let script = runsc_wrapper(&format!("{dir}/runsc"));
+    let runsc = format!("{dir}/runsc");
+    let docker = docker_wrapper(wrapper);
     ssh(
         bin,
         &format!(
-            "printf %s {} | sudo tee {wrapper} >/dev/null && sudo chmod 755 {wrapper}",
-            crate::text::sh_quote(&script),
+            "printf %s {} | sudo tee {wrapper} >/dev/null && printf %s {} | sudo tee {docker} \
+             >/dev/null && sudo chmod 755 {wrapper} {docker}",
+            crate::text::sh_quote(&runsc_wrapper(&runsc, false)),
+            crate::text::sh_quote(&runsc_wrapper(&runsc, true)),
         ),
     )
-    .context("install the runsc wrapper")?;
+    .context("install the runsc wrappers")?;
     Ok(())
 }
 
@@ -978,12 +1022,15 @@ mod tests {
     fn a_wrapper_an_older_umpio_wrote_gets_todays_flags_around_its_runsc() {
         let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
                    --overlay2=none \"$@\"\n";
-        assert_eq!(
-            super::rewritten(old),
-            Some(super::runsc_wrapper("/usr/bin/runsc"))
-        );
-        assert_eq!(super::rewritten(&super::runsc_wrapper("/opt/runsc")), None);
-        assert_eq!(super::rewritten("#!/bin/sh\necho mine\n"), None);
+        for docker in [false, true] {
+            assert_eq!(
+                super::rewritten(old, docker),
+                Some(super::runsc_wrapper("/usr/bin/runsc", docker))
+            );
+        }
+        assert_eq!(super::rewritten("#!/bin/sh\necho mine\n", false), None);
+        assert!(super::runsc_wrapper("/r", true).contains(super::RUNSC_DOCKER_FLAGS));
+        assert!(!super::runsc_wrapper("/r", false).contains("--net-raw"));
     }
 
     #[test]
@@ -1011,11 +1058,16 @@ mod tests {
         super::current_wrapper(&ours, &local, at).unwrap();
         assert_eq!(
             std::fs::read_to_string(&wrapper).unwrap(),
-            super::runsc_wrapper("/usr/bin/runsc")
+            super::runsc_wrapper("/usr/bin/runsc", false)
+        );
+        // Docker envs' wrapper, beside it, around the same runsc.
+        assert_eq!(
+            std::fs::read_to_string(super::docker_wrapper(at)).unwrap(),
+            super::runsc_wrapper("/usr/bin/runsc", true)
         );
         assert_eq!(
             std::fs::read_to_string(super::wrapper_flags(&ours)).unwrap(),
-            super::RUNSC_FLAGS
+            super::flags_record()
         );
         // Once its flags are recorded, the wrapper isn't read again.
         std::fs::write(&wrapper, old).unwrap();

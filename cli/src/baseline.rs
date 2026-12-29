@@ -29,6 +29,9 @@ pub struct Baseline {
     /// `true`: every env on gVisor; Apple's `container`, a VM per container, counts.
     #[serde(default)]
     pub gvisor: bool,
+    /// `false`: no env runs a Docker daemon inside (`docker = true`).
+    #[serde(default = "yes")]
+    pub docker: bool,
     /// The company proxy every env goes through, which config.toml's `[proxy]` only adds to
     /// (`compile/proxy.rs`); it holds no login, a person's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +56,7 @@ impl Default for Baseline {
             any_host: true,
             tunnels: true,
             gvisor: false,
+            docker: true,
             proxy: None,
             cas: Vec::new(),
             path: None,
@@ -187,6 +191,11 @@ impl Baseline {
         (!self.tunnels).then_some(Refusal::Tunnel)
     }
 
+    /// Why it refuses Docker inside an env, if it does.
+    pub fn refuses_docker(&self) -> Option<&'static str> {
+        (!self.docker).then_some("the organization baseline refuses Docker inside an env")
+    }
+
     /// The isolation of an env that chose `chosen`.
     pub fn isolation(&self, chosen: Isolation) -> Isolation {
         if self.gvisor {
@@ -239,6 +248,7 @@ impl Baseline {
             (!self.any_host).then(|| "no rule for every host or open egress".to_string()),
             (!self.tunnels).then(|| "no uninspected tunnel or git over SSH".to_string()),
             self.gvisor.then(|| "every env on gVisor".to_string()),
+            (!self.docker).then(|| "no Docker inside an env".to_string()),
             proxy,
             cas,
         ]

@@ -1,0 +1,23 @@
+description = "Docker Hub images (read-only), for a Docker env's daemon"
+
+[[rule]]
+host = "registry-1.docker.io"
+paths = ["/v2/**"]
+note = "images' manifests and layers; a layer redirects to storage"
+
+[[rule]]
+host = "auth.docker.io"
+paths = ["/token"]
+note = "the token a pull asks for"
+
+# Docker Hub picks a layer's storage per request, so only the URL its answer names opens:
+# a rule for a bucket host would trust every bucket there.
+[[redirect]]
+host = "registry-1.docker.io"
+paths = ["/v2/**"]
+to = [
+  "production.cloudflare.docker.com",
+  "production.cloudfront.docker.com",
+  "*.r2.cloudflarestorage.com",
+  "docker-images-prod.s3.dualstack.us-east-1.amazonaws.com",
+]

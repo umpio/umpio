@@ -41,6 +41,16 @@
           <CopyCommand cmd={`umpio up -e ${d.name} --recreate`} />
         {/if}
       {/if}
+      {#if d.docker || d.docker_needs_recreate}
+        <p class="muted small">
+          docker: {d.docker
+            ? "on, started at the first docker command"
+            : "off"}{d.docker_needs_recreate ? ", once its container is made anew:" : ""}
+        </p>
+        {#if d.docker_needs_recreate && !d.sudo_needs_recreate}
+          <CopyCommand cmd={`umpio up -e ${d.name} --recreate`} />
+        {/if}
+      {/if}
       <div class="actions">
         {#if d.dev === "running"}
           <button class="btn" disabled={!!app.busy} onclick={() => void stopEnv(d.name)}

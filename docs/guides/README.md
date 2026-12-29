@@ -25,6 +25,8 @@ and the [README](../../README.md) has the overview.
   from one folder.
 - [Model servers](model-servers.md): an agent on Ollama, LM Studio or any compatible server.
 - [Servers](servers.md): an API the env's code calls, its token added by the gate.
+- [Docker inside an env](docker.md): compose, Testcontainers and `docker build`, behind the
+  env's gate.
 - [Shares](shares.md): a folder kept live in an env or mounted; an agent's code run against
   data it must not see.
 - [Moving an env](moving-envs.md): to the release from a source build, or to another machine.

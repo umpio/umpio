@@ -23,16 +23,18 @@ and how its images are signed.
 umpio runs envs on a container runtime you have installed, and `umpio setup` doesn't install
 one.
 
-| runtime                                                            | oldest |
-| ------------------------------------------------------------------ | ------ |
-| Apple's [`container`](https://github.com/apple/container/releases) | 1.7.1  |
-| [podman](https://podman.io/docs/installation)                      | 5.2    |
-| [Docker](https://docs.docker.com/engine/install/)                  | 28     |
+| runtime                                                                                                          | oldest |
+| ---------------------------------------------------------------------------------------------------------------- | ------ |
+| Apple's [`container`](https://github.com/apple/container/releases)                                               | 1.7.1  |
+| [podman](https://podman.io/docs/installation)                                                                    | 5.2    |
+| [Docker](https://docs.docker.com/engine/install/) with [Sysbox](https://github.com/nestybox/sysbox#installation) | 28     |
 
 Apple's `container` needs macOS 26 or later on Apple silicon. When several runtimes are
 installed, setup asks which one to use. `umpio setup --runtime podman` (or `container`,
 `docker`) chooses without asking, and `--yes` or a run without a terminal keeps the current
 runtime or takes the first. [Platforms](how-it-works.md#platforms) covers how they differ.
+Setup offers Docker without Sysbox only to a machine already on it, and envs run there until
+0.10 ([Docker without Sysbox](guides/docker.md#docker-without-sysbox)).
 
 ## Upgrade
 

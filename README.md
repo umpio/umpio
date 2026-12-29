@@ -96,6 +96,8 @@ Because the sandbox is the boundary, they can work with their permission prompts
   ([editors](docs/configuration.md#editors)).
 - Dev servers answer at localhost, because each port is forwarded as soon as it listens
   ([ports](docs/how-it-works.md#ports)).
+- An env can run Docker inside for compose, Testcontainers and image builds, and its containers
+  meet the same gate ([guide](docs/guides/docker.md)).
 - `umpio ui` has a terminal that keeps running when the page reloads
   ([first session](docs/first-session.md#4-run-it-and-open-it)).
 - Your shell, git and agent settings come into every env
@@ -117,7 +119,8 @@ curl -fsSL https://raw.githubusercontent.com/umpio/umpio/main/install.sh | sh
 umpio setup
 ```
 
-umpio needs a container runtime, which can be Apple's `container`, podman or Docker.
+umpio needs a container runtime, which can be Apple's `container`, podman or Docker with
+Sysbox.
 [Install details](docs/install.md) covers Homebrew, Scoop on Windows, a tarball and building
 from source.
 
