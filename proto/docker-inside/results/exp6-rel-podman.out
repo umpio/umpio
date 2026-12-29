@@ -1,0 +1,62 @@
+=== gVisor 20261229.0 beside umpio's
+runsc version release-20261229.0
+=== dockn
+  editor:  umpio open -e dockn   (or --with zed|code|cursor|ssh)
+  egress:  umpio egress -e dockn
+  web UI:  umpio ui
+dockerd 26.1.5+dfsg1 on gvisor
+  revoke it    umpio revoke -e dockn r02f30c
+  revoke it    umpio revoke -e dockn r945e3e
+  revoke it    umpio revoke -e dockn raf1294
+29.10.2
+runsc of the env's sandboxes:
+      2 /usr/bin/bash
+      1 /var/usrlocal/lib/gvisor-20261229.0/gvisor-bin/gvisor_sentry
+=== in the env
+--- store
+driver=overlay2 root=/var/lib/docker Backing Filesystem=<unknown> Supports d_type=true Using metacopy=false Native Overlay Diff=true userxattr=true 
+9p rw,nosuid,trans=fd,rfdno=14,wfdno=14,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=100000-
+4.19.0-gvisor
+--- basic tests
+compose (redis pair)                     ok
+published port                           ok
+inner container, HTTPS                   ok
+build step, HTTPS                        ok
+--- gvisor#15569: dpkg relinks mmap'd libraries
+reinstall libc6, libcap2           ok
+--- 70 layers
+build and run 70 layers            ok (1 35 69 1)
+layers in image                    70
+--- apt in a build step
+apt build                          FAILED: ERROR: failed to solve: process "/bin/sh -c apt-get update -qq && apt-get install -y -qq --reinstall libc6 && apt-get in
+--- disk
+241M	/var/lib/docker
+TYPE            TOTAL     ACTIVE    SIZE      RECLAIMABLE
+Images          6         0         244.1MB   217.9MB (89%)
+Containers      0         0         0B        0B
+Local Volumes   2         0         89B       89B (100%)
+Build Cache     79        0         7.912kB   4.587kB
+=== #15751, upper
+rename ok
+inner exit=0
+dev container: running
+=== #15751, lower
+293602142 /usr/bin/ls
+293602142 /usr/bin/ls2
+inner exit=0
+dev container: running
+=== stop, then up: the store kept
+env `dockn` stopped
+  web UI:  umpio ui
+dockerd                            29.10.2
+images kept                        6 (curlimages/curl debian nginx proto-70 proto-build redis )
+run 70 layers, no pull             1 69 (0s)
+run debian, no pull                257
+compose, no pull                   PONG x1
+write in a container               new
+dockerd errors                     5
+time="2026-12-29T10:59:14.870829037Z" level=error msg="add cg to OOM monitor" error="open /sys/fs/cgroup/memory/docker/b1db20188b70ea2673d5f0f662a970649bfb184ae
+time="2026-12-29T10:59:15.027918943Z" level=error msg="add cg to OOM monitor" error="open /sys/fs/cgroup/memory/docker/960a346a51da5a719f0f085aea9fd2d0e385a9e80
+time="2026-12-29T10:59:15.260847895Z" level=error msg="add cg to OOM monitor" error="open /sys/fs/cgroup/memory/docker/29dc7d5318699acf86a3619cd921586bdc5b5f4c1
+dev container: running
+

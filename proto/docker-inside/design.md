@@ -31,9 +31,8 @@ not yet checked. Everything marked [I] has an experiment under
 - **`docker = true` and `sudo = false` don't go together.** The socket is root in the env.
   `umpio docker on` and `up` say so in one line with `umpio sudo on -e <env>`.
 - **Each env has a `docker` volume.** Named volumes always persist across a stop and
-  `up --recreate`. Images persist on Apple and Sysbox, and on gVisor are a cache that a stop
-  drops, until one of two ways to keep them is measured to work
-  ([gVisor](#gvisor)).
+  `up --recreate`. Images persist on every runtime. On gVisor, Docker's store is an overlay
+  on that volume, which needs gVisor `release-20261229.0` or later (experiment 6).
 - **Docker without a user namespace per container stops being a runtime.** Docker Desktop
   (without Enhanced Container Isolation), OrbStack, Colima and rootful Docker on Linux can run
   a nested daemon only with `--privileged`, which is root in Docker's VM: past the gate, into
@@ -199,26 +198,15 @@ Apple [V, configuration.md], so it isn't a parity feature today either.
   for the sake of a few buys nothing, so only Docker envs get it, and experiment 3 checks
   what a crafted packet reaches.
 - **The image store.** Overlayfs in gVisor needs a tmpfs upper layer; a tmpfs at
-  `/var/lib/docker` is gVisor's own recommendation [W]. Overlay on a gofer-backed volume
-  mounts on some versions and corrupts on others (gvisor#15569, fix in PR #15751, unreleased)
-  [W]; fuse-overlayfs can't be mounted [W]; vfs copies every layer whole. So:
-  - *First release:* the `docker` volume at `/var/lib/docker/volumes` (a bind source needs no
-    overlay) and a tmpfs for the rest. Named volumes persist; images are pulled again after a
-    stop. The tmpfs is in the VM's RAM (petclinic's three images took 1.3 GB [M]), capped, and
-    the VM's out-of-memory kill takes other envs' sessions [V, ROADMAP], so the cap is small
-    and `umpio docker on` says on gVisor, once: images are fetched again after each stop;
-    `isolation = "container"` keeps them.
-  - *Then, whichever of these measures well* (experiments 4 to 6): a mount hint that backs
-    the tmpfs with a file on the volume (disk, not RAM, still dropped on stop; its stale
-    filestore can block the next start, gvisor#17785 [W], as `RUNSC_FLAGS`' `--overlay2=none`
-    comment already knows [V]); containerd's content store on the volume, so a stop costs an
-    unpack and not a download; overlay straight on the volume once gVisor releases the fix.
-- **Persistence, as a contract:** named volumes survive a stop and `up --recreate` and go
-  with `umpio rm`, on every runtime. Images and build cache are a cache everywhere: kept on
-  Apple, Sysbox and `isolation = "container"`, dropped by a stop on gVisor until the above.
-  The docs say it in those words. With `idle_stop` at 30 minutes this is the plan's weakest
-  point on the default runtime: anonymous Docker Hub pulls are rate-limited per address, and a
-  fleet behind one address pulls again at every start.
+  `/var/lib/docker` is gVisor's own recommendation [W], but it holds the images in the VM's
+  RAM (petclinic's three took 1.3 GB [M]) and drops them at every stop. Overlay on the
+  gofer-backed volume works from `release-20261229.0` [M, experiment 6]. Before it, older
+  releases corrupted the store (gvisor#15569) or panicked on a rename between hard links
+  (#15751). fuse-overlayfs can't be mounted [W], and vfs copies every layer whole. So Docker's
+  whole store is the `docker` volume at `/var/lib/docker`, as on the other runtimes, and
+  umpio's pinned gVisor is that release or later.
+- **Persistence, as a contract:** named volumes, images and build cache survive a stop and
+  `up --recreate` and go with `umpio rm`, on every runtime.
 - **Networking.** No nftables (still test-only in gVisor [W]) and no `addrtype` match, so
   `iptables-legacy` and `--iptables=false` with umpio's own MASQUERADE [M]. Docker's embedded
   DNS programs its DNAT through the `iptables` binary, so the legacy alternative must be the
@@ -441,7 +429,8 @@ Against SECURITY.md, section by section.
    finding: `umpio up --yes` accepts installs without a terminal, and `init --no-up --yes`
    carries its yes.
 4. **Registries:** `[[credentials.registry]]`, vault minting, `quay`, `mcr`, `gcr` presets.
-5. **gVisor's image store,** as experiments 4 to 6 allow.
+5. **gVisor's image store:** settled by experiment 6. The store on the volume and the bump of
+   umpio's gVisor to `release-20261229.0` or later go in phase 2.
 6. **Plain Docker removed,** format 4.
 
 A separate fix the prototype found: the `go` preset denies modules on `go.yaml.in`,
@@ -581,7 +570,7 @@ allow` lines, not a wider preset.
 5. **gVisor, containerd's content store on the volume** with snapshots on tmpfs (Docker 29):
    after a restart, does `docker run` unpack from the kept blobs or fail on a missing
    snapshot; time against a fresh pull of petclinic's images.
-6. **gVisor, overlay on the volume** at the first release carrying PR #15751: the basic
+6. **gVisor, overlay on the volume** at the first release carrying #15751's fix: the basic
    tests, `apt-get upgrade` of libc6 in an inner container (#15569's trigger), a 68-layer
    image.
    **Result, 2026-12-17 (experiments 4 to 6 in one run): overlay on the volume works, but
@@ -617,9 +606,23 @@ allow` lines, not a wider preset.
    A `go`-branch build (`go build ./runsc` and `./runsc/cmd/sentry`) doesn't boot: its
    precompiled seccomp programs don't match the source ("inconsistent vars") [M].
 
+   **Result, 2026-12-29: a stock release fixes it [M].** gVisor #18637 (Landlock ABI v2 and v3,
+   merged 2026-12-18) carries the PR's hard-link no-op: in overlay's rename, two copied-up hard
+   links to the same upper file are left as they are [W]. #15751 keeps only its permission
+   check. On `release-20261229.0`, unchanged, beside umpio's runsc, with podman 6.2.1:
+   - both triggers rename as Linux does, and the env keeps running;
+   - the basic tests 4/4, the libc6 and libcap2 reinstall and 70 layers pass on a new store
+     (`overlay2` on the volume);
+   - after a stop and `up`, all 6 images are kept and run, and compose comes up, with no pull;
+   - the apt build fails only on the CA wrapper (experiment 7).
+
+   dockerd logs "add cg to OOM monitor" once per container: gVisor has no cgroup v1 memory
+   files. Nothing failed with it. Scripts: `scripts/exp6-rel.sh`, `scripts/gvisor-rel.sh`;
+   output: `results/exp6-rel-podman.out`.
+
    Experiment 4 (file-backed tmpfs) and 5 (content store on the volume) are fallbacks that
-   still drop images, or the work of unpacking them, at every stop. They're worth running only
-   if #15751 stalls.
+   still drop images, or the work of unpacking them, at every stop. With the fix released,
+   neither needs to run.
 
 7. **The CA in builds:** Found during experiment 6 [M]: the wrapper's read-only bind over
    `/etc/ssl/certs/ca-certificates.crt` fails any `apt-get install ca-certificates` in an inner
