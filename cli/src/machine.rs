@@ -29,13 +29,21 @@ pub fn name() -> &'static str {
 }
 
 /// gVisor release installed into the machine; bump deliberately (it is in the trusted base).
-pub const GVISOR_RELEASE: &str = "20261019.0";
+pub const GVISOR_RELEASE: &str = "20261229.0";
 
 /// Where `podman machine start` writes the proxy variables it copies into the VM, for login
 /// shells.
 const PROXY_ENV: &str = "/etc/profile.d/default-env.sh";
-/// Where the release is unpacked inside the machine; `runsc` looks for its helpers beside it.
-pub const GVISOR_DIR: &str = "/usr/local/lib/gvisor";
+/// Where `release` is unpacked inside the machine, a folder each; `runsc` looks for its helpers
+/// beside it. Podman keeps a container's runtime path, so a container runs the release it was
+/// made on, whichever is installed later, until `up --recreate`.
+fn gvisor_dir(release: &str) -> String {
+    format!("{GVISOR_DIRS}{release}")
+}
+/// What every release's folder starts with.
+const GVISOR_DIRS: &str = "/usr/local/lib/gvisor-";
+/// Where umpio 0.9.3 and older unpacked their release; their containers' wrapper is in it.
+const OLD_GVISOR_DIR: &str = "/usr/local/lib/gvisor";
 
 /// IDs per container user namespace, and how many such ranges the machine's user gets.
 pub const ID_RANGE: u32 = 65_536;
@@ -326,7 +334,28 @@ pub fn api_socket() -> Option<std::path::PathBuf> {
 /// Podman keeps a container's runtime path but not its flags, so a wrapper carries them to
 /// every later call (start, exec, kill, delete).
 pub fn runsc_path() -> String {
-    format!("{GVISOR_DIR}/{}", shared::identity::RUNSC_WRAPPER)
+    format!(
+        "{}/{}",
+        gvisor_dir(GVISOR_RELEASE),
+        shared::identity::RUNSC_WRAPPER
+    )
+}
+
+/// Whether `runtime` is a runsc wrapper umpio wrote in its VM, of any release.
+pub fn umpio_wrapper(runtime: &str) -> bool {
+    let path = Path::new(runtime);
+    path.file_name()
+        .is_some_and(|n| n == shared::identity::RUNSC_WRAPPER)
+        && (path.parent() == Some(Path::new(OLD_GVISOR_DIR)) || wrapper_release(runtime).is_some())
+}
+
+/// The gVisor release of umpio's wrapper at `runtime`, from its folder's name.
+pub fn wrapper_release(runtime: &str) -> Option<&str> {
+    let release = Path::new(runtime)
+        .parent()?
+        .to_str()?
+        .strip_prefix(GVISOR_DIRS)?;
+    (!release.is_empty() && !release.contains('/')).then_some(release)
 }
 
 /// Rootless runsc can't create cgroups; gVisor ignores setuid bits (sudo) unless allowed; its
@@ -363,8 +392,8 @@ pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str)
         return Ok(());
     }
     let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
-    if is_umpio(rt.connection.as_deref()) && runtime == runsc_path() {
-        write_wrapper(&rt.bin)?;
+    if is_umpio(rt.connection.as_deref()) && umpio_wrapper(runtime) {
+        write_wrapper(&rt.bin, runtime)?;
     } else if Path::new(runtime) == local {
         if let Some(want) = rewritten(&std::fs::read_to_string(&local)?) {
             std::fs::write(&local, want)?;
@@ -736,13 +765,11 @@ fn subordinate_ids_script(count: u32) -> String {
 /// Give the machine's user enough subordinate IDs for a range per env, and install gVisor.
 pub fn prepare(bin: &str) -> Result<()> {
     ssh(bin, &subordinate_ids_script(ID_RANGE * ID_RANGES)).context("configure subordinate IDs")?;
-    let have = ssh(
-        bin,
-        &format!("{GVISOR_DIR}/runsc --version 2>/dev/null | head -1"),
-    )
-    .unwrap_or_default();
+    let dir = gvisor_dir(GVISOR_RELEASE);
+    let have =
+        ssh(bin, &format!("{dir}/runsc --version 2>/dev/null | head -1")).unwrap_or_default();
     if have.contains(&format!("release-{GVISOR_RELEASE}")) {
-        return write_wrapper(bin);
+        return write_wrapper(bin, &runsc_path());
     }
     crate::progress::step(
         &format!("installing gVisor {GVISOR_RELEASE} in umpio's VM"),
@@ -756,25 +783,28 @@ pub fn prepare(bin: &str) -> Result<()> {
                      u=https://storage.googleapis.com/gvisor/releases/release/{GVISOR_RELEASE}/$(uname -m); \
                      curl -fsSLO \"$u/gvisor.tar.bz2\"; curl -fsSLO \"$u/gvisor.tar.bz2.sha512\"; \
                      sha512sum -c gvisor.tar.bz2.sha512 >/dev/null; \
-                     sudo rm -rf {GVISOR_DIR}; sudo mkdir -p {GVISOR_DIR}; \
-                     sudo tar xjf gvisor.tar.bz2 -C {GVISOR_DIR}; cd /; rm -rf \"$d\""
+                     sudo rm -rf {dir}; sudo mkdir -p {dir}; \
+                     sudo tar xjf gvisor.tar.bz2 -C {dir}; cd /; rm -rf \"$d\""
                 ),
             )
         },
     )
     .context("install gVisor")?;
-    write_wrapper(bin)
+    write_wrapper(bin, &runsc_path())
 }
 
-fn write_wrapper(bin: &str) -> Result<()> {
-    let script = runsc_wrapper(&format!("{GVISOR_DIR}/runsc"));
+/// Write umpio's wrapper at `wrapper`, around the `runsc` in its folder.
+fn write_wrapper(bin: &str, wrapper: &str) -> Result<()> {
+    let dir = Path::new(wrapper)
+        .parent()
+        .and_then(Path::to_str)
+        .unwrap_or_default();
+    let script = runsc_wrapper(&format!("{dir}/runsc"));
     ssh(
         bin,
         &format!(
-            "printf %s {} | sudo tee {} >/dev/null && sudo chmod 755 {}",
+            "printf %s {} | sudo tee {wrapper} >/dev/null && sudo chmod 755 {wrapper}",
             crate::text::sh_quote(&script),
-            runsc_path(),
-            runsc_path()
         ),
     )
     .context("install the runsc wrapper")?;
@@ -889,6 +919,29 @@ mod tests {
              systemctl --user try-restart podman.service\n"
         );
         assert_eq!(ids_script_runs("core:100000:65536"), "");
+    }
+
+    #[test]
+    fn umpio_knows_its_runsc_wrappers_of_every_release() {
+        let current = super::runsc_path();
+        assert_eq!(
+            super::wrapper_release(&current),
+            Some(super::GVISOR_RELEASE)
+        );
+        assert!(super::umpio_wrapper(&current));
+        let old = "/usr/local/lib/gvisor/umpio-runsc";
+        assert!(super::umpio_wrapper(old));
+        assert_eq!(super::wrapper_release(old), None);
+        let other = "/usr/local/lib/gvisor-20261019.0/umpio-runsc";
+        assert_eq!(super::wrapper_release(other), Some("20261019.0"));
+        for theirs in [
+            "/usr/bin/runsc",
+            "/usr/local/lib/gvisor-20261019.0/runsc",
+            "/usr/local/lib/gvisor-/umpio-runsc",
+            "/usr/local/lib/gvisor-x/y/umpio-runsc",
+        ] {
+            assert!(!super::umpio_wrapper(theirs), "{theirs}");
+        }
     }
 
     #[test]

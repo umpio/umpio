@@ -11,6 +11,8 @@ release may break.
 
 - `umpio ui` colors errors red, warnings yellow-green and a passed self-test green, where every
   problem was one red.
+- umpio's VM runs gVisor release-20261229.0 (was 20261019.0), which `umpio setup` installs and
+  `umpio doctor` asks for. An env moves to it at `umpio up --recreate`.
 
 ### Fixed
 
