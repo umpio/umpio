@@ -27,7 +27,7 @@
   <ul class="checks">
     {#each report.checks as c, n (n)}
       <li class:error={!c.ok}>
-        <b>{c.ok ? "ok" : "FAIL"}</b>
+        <b class:ok={c.ok}>{c.ok ? "ok" : "FAIL"}</b>
         {c.name} <span class="muted">{c.detail}</span>
       </li>
     {/each}
@@ -41,5 +41,9 @@
     padding: 0;
     list-style: none;
     font-size: 12px;
+  }
+
+  .ok {
+    color: var(--halo-success);
   }
 </style>

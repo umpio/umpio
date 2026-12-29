@@ -89,7 +89,7 @@
     {#if loading && !review}
       <p class="muted small">bringing its commits here to review…</p>
     {:else if failed}
-      <p class="warn">{failed}</p>
+      <p class="error small">{failed}</p>
       <div class="actions">
         <button class="btn" onclick={() => void load()} disabled={loading}>Try again</button>
       </div>

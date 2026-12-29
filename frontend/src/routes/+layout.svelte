@@ -60,7 +60,7 @@
 
   :global(.btn:hover:not([disabled])) {
     border-color: var(--halo-accent);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   :global(.btn.primary) {
@@ -75,7 +75,7 @@
   }
 
   :global(.btn.danger) {
-    color: var(--halo-error);
+    color: var(--halo-danger);
   }
 
   :global(.btn[disabled]) {
@@ -127,14 +127,14 @@
 
   :global(.warn) {
     margin: 0;
-    color: var(--halo-error);
+    color: var(--halo-warning);
     font-size: 12px;
   }
 
   /* Text written by code in the sandbox. */
   :global(.untrusted) {
     padding: 6px 8px;
-    border-left: 2px solid var(--halo-error);
+    border-left: 2px solid var(--halo-warning);
     background: var(--halo-bg-light);
   }
 
@@ -164,7 +164,7 @@
   }
 
   :global(.error) {
-    color: var(--halo-error);
+    color: var(--halo-danger);
   }
 
   /* The surface: a header bar over a table that scrolls (an env's egress, the vault). */
@@ -270,18 +270,23 @@
   }
 
   :global(.chip.bad) {
-    background: color-mix(in srgb, var(--halo-error) 15%, transparent);
-    color: var(--halo-error);
+    background: var(--halo-danger-soft);
+    color: var(--halo-danger);
+  }
+
+  :global(.chip.warn) {
+    background: var(--halo-warning-soft);
+    color: var(--halo-warning);
   }
 
   :global(.chip.accent) {
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   :global(.chip.outline) {
     border-color: var(--halo-accent);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   :global(.chip.muted) {

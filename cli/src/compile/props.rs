@@ -4,7 +4,8 @@
 //! where a credential applies; a known API opens its endpoints with its methods and nothing it
 //! keeps closed, unless the server's own `paths` say so; a provider's host keeps the provider's
 //! guards; a config that can't work is refused, naming what to change, and `umpio server add`
-//! then leaves the file as it was; and a host reads the same however it is written.
+//! then leaves the file as it was; a host reads the same however it is written; and a company
+//! proxy adds its login and changes nothing else.
 //!
 //! [`Model`] says what should happen from the config as a person wrote it and the data files
 //! (`shared/apis`, `shared/providers`), not from what `compile` made. A new credential kind or
@@ -23,7 +24,7 @@ use shared::policy::{AccessLevel, Decision, Policy, READ_METHODS, RequestInfo};
 use shared::profiles::{self, Provider};
 
 use super::{Compiled, compile};
-use crate::config::{EnvConfig, EnvFile, Server};
+use crate::config::{EnvConfig, EnvFile, Proxy, Server};
 
 const HERE: &str = shared::THIS_MACHINE;
 
@@ -801,6 +802,62 @@ proptest! {
                 b.err().map(|e| e.to_string())
             ),
         }
+    }
+}
+
+/// A company proxy as config.toml's `[proxy]` names one: its entries, and a login or none.
+fn company() -> impl Strategy<Value = Proxy> {
+    let entries = [
+        "*.corp.example",
+        "10.0.0.0/8",
+        "gpu.lan",
+        "fd00::/8",
+        "192.168.1.50",
+    ];
+    (
+        prop::sample::subsequence(entries.to_vec(), 0..=2),
+        prop::sample::subsequence(entries.to_vec(), 0..=2),
+        any::<bool>(),
+        any::<bool>(),
+    )
+        .prop_map(|(no_proxy, private_via_proxy, by_address, login)| {
+            let mut t = format!(
+                "url = \"http://proxy.corp.example:8080\"\nno_proxy = {}\n\
+                 private_via_proxy = {}\nby_address = {by_address}\n",
+                list(&no_proxy),
+                list(&private_via_proxy)
+            );
+            if login {
+                t.push_str("login = { username = \"alice\", password = \"env:PROXY\" }\n");
+            }
+            toml::from_str(&t).unwrap()
+        })
+}
+
+proptest! {
+    #![proptest_config(config(64))]
+
+    /// Whatever else an env names, a company proxy changes no rule, credential or guard: the
+    /// policy only names it, and its login is one more binding, which no request carries.
+    #[test]
+    fn a_company_proxy_adds_its_login_and_nothing_else(e in env(), proxy in company()) {
+        let text = render(&e, false);
+        let Ok(direct) = compiled(&text) else {
+            return Ok(());
+        };
+        let mut cfg: EnvConfig = toml::from_str(&text).unwrap();
+        cfg.proxy = Some(proxy.clone());
+        let through = compile("t", &cfg, None, &[])
+            .map_err(|err| TestCaseError::fail(format!("{err:#}\n{text}")))?;
+        let mut policy = serde_json::to_value(&through.policy).unwrap();
+        let named = policy.as_object_mut().unwrap().remove("upstream_proxy");
+        prop_assert!(named.is_some());
+        prop_assert_eq!(policy, serde_json::to_value(&direct.policy).unwrap());
+        let mut bindings = through.bindings.clone();
+        let login = bindings.remove(shared::proxy::PROXY_BINDING);
+        prop_assert_eq!(login.is_some(), proxy.login.is_some());
+        prop_assert_eq!(bindings, direct.bindings);
+        prop_assert_eq!(through.dev_env, direct.dev_env);
     }
 }
 

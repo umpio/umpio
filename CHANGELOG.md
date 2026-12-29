@@ -9,20 +9,42 @@ release may break.
 
 ### Changed
 
-- `umpio init --repo` in a folder that is a git repository asks whether the repos go side by
-  side or inside it, instead of stopping with a command for each.
+- `umpio ui` colors errors red, warnings yellow-green and a passed self-test green, where every
+  problem was one red.
 
 ### Fixed
 
-- A write the env's read-only credential refused (a cloud API's, Azure's, a custom one's)
-  got a 403 naming `umpio allow --write`, which sends it without the credential: the 403 now
-  names the credential's own setting.
-- Under load, the gate could open a new connection to the vault for a credential instead of
-  reusing the one it keeps open.
-- Envs started at once while no vault ran, as parallel `umpio run`s do, failed but one with
-  `container already exists`: they now wait for the first to start it.
-- Where the network's DNS failed IPv6 lookups, every request the gate allowed failed with a
-  502 `DNS lookup … failed: Try again`: the gate now uses the IPv4 answer.
+- In the light theme, `umpio ui`'s red and orange text was too faint to read (below 3:1); it
+  now has at least 4.5:1 contrast.
+- After a token was rotated in the secret store, `umpio up` cloned with the vault's old one and
+  failed. It now reads a refused token again and retries, and the hint asks whether it expired.
+
+## [0.9.3] - 2026-12-18
+
+### Added
+
+- **Company proxy:** envs can reach the internet through the company's HTTP proxy. `umpio
+  setup` detects this machine's proxy and an inspecting proxy's CA, `umpio proxy` sets the
+  proxy and a Basic login, and an organization baseline can set both for every env
+  ([guide](https://github.com/umpio/umpio/blob/main/docs/guides/company-proxy.md)).
+- `umpio init --repo` in a folder that is a git repository asks whether the repos go beside
+  it or inside it.
+
+### Fixed
+
+- The 403 for a write refused by a read-only credential named `umpio allow --write`, which
+  sends the request without the credential; it now names the credential's own setting.
+- Parallel `umpio run`s with no vault running failed, all but one, with `container already
+  exists`; they now wait for the first to start the vault.
+- On networks whose DNS fails IPv6 lookups, every allowed request failed with a 502 `DNS
+  lookup … failed: Try again` and the vault minted no tokens; both now use the IPv4 answer.
+- Under load, the gate opened new connections to the vault instead of reusing its open one.
+
+### Security
+
+- A proxy set for the container runtime (Docker's `proxies`, or the proxy variables podman's
+  VM copies from this machine), including any login in its URL, reached every env. Only the
+  gate gets it now.
 
 ## [0.9.2] - 2026-12-10
 
@@ -999,7 +1021,8 @@ release may break.
 
 - First release.
 
-[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.2...HEAD
+[Unreleased]: https://github.com/umpio/umpio/compare/v0.9.3...HEAD
+[0.9.3]: https://github.com/umpio/umpio/compare/v0.9.2...v0.9.3
 [0.9.2]: https://github.com/umpio/umpio/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/umpio/umpio/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/umpio/umpio/compare/v0.8.6...v0.9.0

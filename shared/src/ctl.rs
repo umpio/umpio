@@ -77,11 +77,18 @@ pub enum VaultCtl {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         held_only: bool,
     },
-    /// Register (or replace) an env: its gate's token hash and its bindings.
+    /// Register (or replace) an env: its gate's token hash, its bindings, and how its mints go
+    /// out, as its gate does.
     Bind {
         env: String,
         token_sha256: String,
         bindings: BTreeMap<String, BindingSpec>,
+        /// The company proxy (`Policy::upstream_proxy`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        proxy: Option<crate::proxy::UpstreamProxy>,
+        /// CAs trusted besides the public roots, by host pattern (`Policy::upstream_cas`).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        cas: BTreeMap<String, String>,
     },
     Unbind {
         env: String,
@@ -144,6 +151,10 @@ pub struct GateStatus {
     pub ca_pem_sha256: Option<String>,
     pub vault_configured: bool,
     pub pending_requests: usize,
+    /// Whether the gate's policy sends egress through a company proxy; `false` from a gate
+    /// older than umpio 0.9.3, which takes such a policy and leaves the proxy out.
+    #[serde(default)]
+    pub proxy: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

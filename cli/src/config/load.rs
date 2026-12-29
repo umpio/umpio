@@ -199,6 +199,13 @@ impl EnvFile {
 
     pub fn parse(path: PathBuf, text: &str) -> Result<Self> {
         let up = crate::format::upgrade(&path, text)?;
+        if up.doc.contains_key("proxy") {
+            bail!(
+                "[proxy] in {}: the company proxy is this machine's, for every env; `umpio proxy \
+                 set <url>` sets it in config.toml",
+                path.display()
+            );
+        }
         let cfg = toml::from_str::<EnvConfig>(&up.text)
             .with_context(|| format!("parse {}", path.display()))?
             .finished(&path)?;

@@ -55,6 +55,7 @@ mod progress;
 mod project;
 mod prompt;
 mod provision;
+mod proxy;
 mod prune;
 mod push;
 mod reads;
@@ -93,7 +94,7 @@ use std::process::ExitCode;
 use anyhow::Result;
 use args::{
     AgentCmd, Cli, Cmd, ConfigCmd, EgressCmd, EnvArg, FeedCmd, GroupEnv, OnOff, ProjectCmd,
-    RepoCmd, ServerCmd, ShareCmd, VarCmd, VaultCmd,
+    ProxyCmd, RepoCmd, ServerCmd, ShareCmd, VarCmd, VaultCmd,
 };
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
@@ -427,6 +428,22 @@ fn run(cmd: Cmd) -> Result<ExitCode> {
             logs::show(source, || env(e.env), follow, lines)
         }
         Cmd::Vault { action } => vault_cmd(action),
+        Cmd::Proxy { action } => match action {
+            None => proxy::show(),
+            Some(ProxyCmd::Set {
+                url,
+                no_proxy,
+                private_via_proxy,
+                by_address,
+            }) => proxy::set(proxy::SetOpts {
+                url,
+                no_proxy,
+                private_via_proxy,
+                by_address,
+            }),
+            Some(ProxyCmd::Login { username, password }) => proxy::login(username, password),
+            Some(ProxyCmd::Off { login }) => proxy::off(login),
+        },
         Cmd::SshProxy { name } => connect::ssh_proxy(&name),
         Cmd::Watch => watch::watch(),
         Cmd::Recover => {

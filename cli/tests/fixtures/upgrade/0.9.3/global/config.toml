@@ -1,0 +1,20 @@
+version = 3
+runtime = "podman"
+connection = "umpio"
+gvisor = "/usr/local/lib/gvisor/umpio-runsc"
+cas = ["/Users/me/.config/umpio/cas/proxy.pem"]
+
+[proxy]
+url = "http://proxy.corp.example:8080"
+no_proxy = [
+    "*.corp.example",
+    "10.0.0.0/8",
+]
+private_via_proxy = ["git.corp.example"]
+by_address = true
+
+[proxy.login]
+username = "alice"
+password = "op://Work/proxy/password"
+
+[sources.op]

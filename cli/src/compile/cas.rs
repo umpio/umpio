@@ -9,7 +9,7 @@ use crate::config::EnvConfig;
 use crate::trust;
 
 /// The CAs trusted besides the public roots, into `upstream_cas` under the hosts each covers:
-/// config.toml's under `*`, each `[cas.<name>]` under its hosts, none of which may be one the
+/// the organization baseline's and config.toml's under `*`, each `[cas.<name>]` under its hosts, none of which may be one the
 /// gate adds a credential on (whoever holds the CA's key would read it there). The
 /// certificates, once each, for the dev container's own trust.
 pub(super) fn compile_cas(
@@ -29,8 +29,11 @@ pub(super) fn compile_cas(
         trust::certs(&ca_file(what, file)?).map_err(|e| anyhow!("{what}: {file} {e}"))
     };
     let mut trusted: Vec<trust::Cert> = Vec::new();
-    for file in &cfg.every_host_cas {
-        let certs = file_certs("config.toml cas", file)?;
+    let every_host = (cfg.baseline.cas.iter())
+        .map(|f| ("the organization baseline's cas", f))
+        .chain(cfg.every_host_cas.iter().map(|f| ("config.toml cas", f)));
+    for (what, file) in every_host {
+        let certs = file_certs(what, file)?;
         hold(upstream_cas, "*", &certs);
         trusted.extend(certs);
     }
@@ -117,6 +120,8 @@ mod tests {
             |hosts: &str| format!("[cas.corp]\nhosts = {hosts}\npem = \"\"\"\n{corp}\"\"\"\n");
         let mut c = cfg(&env_ca("[\"*.Corp.example\", \"nexus.tools.example\"]"));
         c.every_host_cas = vec![file.display().to_string()];
+        // The baseline's are trusted for every host too, and each once.
+        c.baseline.cas = vec![file.display().to_string()];
         let out = compile("t", &c, GATE, &[]).unwrap();
         let cas = &out.policy.upstream_cas;
         assert_eq!(

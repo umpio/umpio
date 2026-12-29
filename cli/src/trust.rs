@@ -147,6 +147,80 @@ pub fn mac_roots() -> Vec<Cert> {
     roots
 }
 
+/// The root CAs this machine trusts, among which an inspecting proxy's signer is looked for:
+/// on macOS those it adds to the public ones ([`mac_roots`]), on Linux its system bundle, on
+/// Windows its Root stores.
+#[cfg(target_os = "macos")]
+pub fn machine_roots() -> Vec<Cert> {
+    mac_roots()
+}
+
+#[cfg(target_os = "linux")]
+pub fn machine_roots() -> Vec<Cert> {
+    const BUNDLES: [&str; 4] = [
+        "/etc/ssl/certs/ca-certificates.crt",
+        "/etc/pki/tls/certs/ca-bundle.crt",
+        "/etc/ssl/ca-bundle.pem",
+        "/etc/ssl/cert.pem",
+    ];
+    BUNDLES
+        .iter()
+        .find_map(|f| std::fs::read_to_string(f).ok())
+        .map(|text| each(&text))
+        .unwrap_or_default()
+}
+
+#[cfg(windows)]
+pub fn machine_roots() -> Vec<Cert> {
+    let Ok(out) = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-ChildItem Cert:\\CurrentUser\\Root, Cert:\\LocalMachine\\Root | \
+             ForEach-Object { [Convert]::ToBase64String($_.RawData) }",
+        ])
+        .stderr(std::process::Stdio::null())
+        .output()
+    else {
+        return Vec::new();
+    };
+    of_base64_lines(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+pub fn machine_roots() -> Vec<Cert> {
+    Vec::new()
+}
+
+/// The CA certificates of PEM text, each read alone, so one that doesn't parse costs only
+/// itself.
+#[cfg(any(target_os = "linux", windows, test))]
+fn each(text: &str) -> Vec<Cert> {
+    let mut seen = std::collections::BTreeSet::new();
+    text.split_inclusive("-----END CERTIFICATE-----")
+        .filter_map(|block| certs(block).ok())
+        .flatten()
+        .filter(|c| c.ca && seen.insert(c.sha256.clone()))
+        .collect()
+}
+
+/// The CA certificates of base64 DER, a line each, as PowerShell lists a store.
+#[cfg(any(windows, test))]
+fn of_base64_lines(text: &str) -> Vec<Cert> {
+    use base64::Engine;
+    let pems: String = text
+        .lines()
+        .filter_map(|l| {
+            base64::engine::general_purpose::STANDARD
+                .decode(l.trim())
+                .ok()
+        })
+        .map(|der| pem_of_der(&der))
+        .collect();
+    each(&pems)
+}
+
 #[cfg(target_os = "macos")]
 fn tempdir() -> std::io::Result<std::path::PathBuf> {
     let dir = std::env::temp_dir().join(format!(
@@ -205,6 +279,26 @@ pub(crate) mod tests {
         assert!(!clean[0].pem.contains('\x1b'), "{:?}", clean[0].pem);
         assert_eq!(clean[0].sha256, certs(&pem).unwrap()[0].sha256);
         assert_eq!(certs(&clean[0].pem).unwrap()[0].sha256, clean[0].sha256);
+    }
+
+    #[test]
+    fn a_stores_roots_read_one_by_one_and_once_each() {
+        use base64::Engine;
+        let root = ca_pem("Corp Root CA");
+        let der = x509_parser::pem::parse_x509_pem(root.as_bytes())
+            .unwrap()
+            .1
+            .contents;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+        let found = of_base64_lines(&format!("{b64}\r\nnot base64\r\n{b64}\r\nAAAA\r\n"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].subject, "Corp Root CA");
+
+        let broken = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+        let other = ca_pem("Corp Issuing CA");
+        let found = each(&format!("{root}{broken}{other}{root}"));
+        let names: Vec<&str> = found.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(names, ["Corp Root CA", "Corp Issuing CA"]);
     }
 
     #[test]

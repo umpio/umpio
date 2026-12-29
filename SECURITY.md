@@ -83,6 +83,19 @@ credentialed ones too. A `umpio.toml` can only ask for a CA (`[needs.ca]`), and 
 request can't ask for one at all. The dev container trusts them all, for what reaches it
 uninspected.
 
+### A company proxy
+
+A company proxy sees the host and port of each connection the gate sends through it. A proxy
+that inspects TLS, once envs trust its CA, sees everything the gate sends, the tokens it adds
+included. The gate applies the policy before it asks the proxy, so a denied request never
+reaches it, and a request the proxy refuses fails instead of going direct. The proxy resolves
+the names the gate asks for, so the gate's check of private addresses covers only the answers
+it gets itself, unless `by_address` is set
+([configuration](docs/configuration.md#company-proxy)). The vault holds the proxy's password,
+and the gate sends it only to the proxy, in the clear over its `http://` connection, as every
+client of that proxy does. Only `config.toml` and the organization baseline name a proxy, and no
+container gets the proxy a runtime was set to use.
+
 ### Open egress
 
 `umpio egress open` lets out HTTP(S) to any host and port that no rule allows, as a rule named
@@ -472,12 +485,15 @@ inside the container it checks, so it confirms the configuration rather than pro
 umpio itself contacts only:
 
 - GitHub, for `umpio upgrade` and the install script;
-- `ghcr.io`, for its images, at `umpio setup` and the first `up` after an update;
+- `ghcr.io`, for its images, at `umpio setup` and the first `up` after an update, and behind a
+  company proxy through it, from this machine, at `umpio setup` and with
+  `umpio doctor --network`;
 - `storage.googleapis.com`, for the pinned gVisor release setup installs in umpio's VM;
 - the [model servers](docs/guides/model-servers.md) you add, or that answer on this machine's
   usual ports when it offers one, to ask what they serve;
 - the repository of a push you approve, through your git;
-- `1.1.1.1` and `example.com`, from a container, with `umpio doctor --network`.
+- `1.1.1.1` and `example.com`, from a container, with `umpio doctor --network`, and
+  `example.com` in this machine's DNS as `umpio setup` sends envs through a company proxy.
 
 `umpio doctor` also has each running env's gate look up a host its rules allow. All other
 traffic is the envs', as their policy allows. Release images are signed in the release workflow

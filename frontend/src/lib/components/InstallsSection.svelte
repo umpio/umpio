@@ -101,7 +101,7 @@
       <p class="small muted">not running: what it holds is read once it runs</p>
     {/if}
     {#each failures as f (f.label)}
-      <p class="warn small">
+      <p class="error small">
         {f.label} failed {ago(f.e.at)}: {f.e.failed}{f.e.denied.length
           ? `; the gate denied ${f.e.denied.join(", ")}`
           : ""}

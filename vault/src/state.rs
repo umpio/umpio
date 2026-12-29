@@ -17,11 +17,14 @@ use shared::events::{Event, Source};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::upstream::{Upstream, Way};
 use crate::{agent, entra, github};
 
 struct EnvEntry {
     token_sha256: [u8; 32],
     bindings: BTreeMap<String, BindingSpec>,
+    /// How its mints go out, as its gate does.
+    upstream: Arc<Upstream>,
     /// New on every bind and wipe: a token minted under an older one is not kept or handed out.
     generation: u64,
 }
@@ -66,6 +69,8 @@ pub struct Vault {
     seq: AtomicU64,
     inner: Mutex<Inner>,
     tls: Arc<rustls::ClientConfig>,
+    /// How mints reach this machine and what only it reaches (Apple).
+    host: Arc<crate::upstream::HostReach>,
     /// SSH sessions bound on each env's agent connections.
     sessions: Mutex<agent::Sessions>,
     /// One mint at a time for each binding: requests that come meanwhile take its token.
@@ -91,9 +96,16 @@ impl Vault {
             seq: AtomicU64::new(0),
             inner: Mutex::default(),
             tls: Arc::new(tls),
+            host: Arc::default(),
             sessions: Mutex::default(),
             minting: Mutex::default(),
         }
+    }
+
+    /// The vault, its mints reaching this machine and what only it reaches as `host` says.
+    pub fn reaching(mut self, host: crate::upstream::HostReach) -> Self {
+        self.host = Arc::new(host);
+        self
     }
 
     pub fn emit(&self, mut ev: Event) {
@@ -141,7 +153,7 @@ impl Vault {
             .clone();
         let _turn = turn.lock().await;
         for _ in 0..MINT_ATTEMPTS {
-            let (spec, secret, generation) = {
+            let (spec, secret, generation, way) = {
                 let inner = self.lock();
                 // A vault that holds no secrets has restarted or been locked: it lost the env's
                 // bindings with them, and `up` or `vault unlock` brings both back.
@@ -184,7 +196,13 @@ impl Vault {
                     .get(spec.secret_ref())
                     .cloned()
                     .ok_or(CredentialError::Locked)?;
-                (spec.clone(), secret, entry.generation)
+                let way = match spec {
+                    BindingSpec::GithubApp { .. } | BindingSpec::AzureServicePrincipal { .. } => {
+                        self.way(&inner, entry)?
+                    }
+                    _ => Way::direct(self.tls.clone()),
+                };
+                (spec.clone(), secret, entry.generation, way)
             };
             let minted = match &spec {
                 BindingSpec::GithubApp {
@@ -196,7 +214,7 @@ impl Vault {
                     ..
                 } => {
                     github::installation_token(
-                        &self.tls,
+                        &way,
                         api_base,
                         app_id,
                         *installation_id,
@@ -211,9 +229,7 @@ impl Vault {
                     client_id,
                     audience,
                     ..
-                } => {
-                    entra::client_credentials(&self.tls, tenant, client_id, &secret, audience).await
-                }
+                } => entra::client_credentials(&way, tenant, client_id, &secret, audience).await,
                 BindingSpec::Static { .. } | BindingSpec::SshAgent { .. } => {
                     return Ok(CredentialValue {
                         value: secret.as_str().to_string(),
@@ -368,9 +384,49 @@ impl Vault {
         n
     }
 
-    /// Register or replace `env`: its gate's token hash and its bindings. A change to its SSH
-    /// key or the host keys it pins ends the sessions bound under the old ones.
+    /// How a mint for `entry` goes out: its upstream, with the proxy's login from the secrets
+    /// held. A login whose password isn't held is a locked vault, as the gate finds it.
+    fn way(&self, inner: &Inner, entry: &EnvEntry) -> Result<Way, CredentialError> {
+        let user = entry
+            .upstream
+            .proxy
+            .as_ref()
+            .and_then(|p| p.username.as_ref());
+        let login = match user {
+            None => None,
+            Some(user) => {
+                let password = entry
+                    .bindings
+                    .get(shared::proxy::PROXY_BINDING)
+                    .and_then(|b| inner.secrets.get(b.secret_ref()))
+                    .ok_or(CredentialError::Locked)?;
+                Some(shared::proxy::basic(user, password))
+            }
+        };
+        Ok(Way {
+            roots: self.tls.clone(),
+            upstream: entry.upstream.clone(),
+            login,
+            host: self.host.clone(),
+        })
+    }
+
+    /// [`Vault::bind_with`], its mints going out direct.
+    #[cfg(test)]
     pub fn bind(&self, env: &str, token_sha256: [u8; 32], bindings: BTreeMap<String, BindingSpec>) {
+        self.bind_with(env, token_sha256, bindings, Upstream::default());
+    }
+
+    /// Register or replace `env`: its gate's token hash, its bindings and how its mints go out.
+    /// A change to its SSH key or the host keys it pins ends the sessions bound under the old
+    /// ones.
+    pub fn bind_with(
+        &self,
+        env: &str,
+        token_sha256: [u8; 32],
+        bindings: BTreeMap<String, BindingSpec>,
+        upstream: Upstream,
+    ) {
         let mut inner = self.lock();
         inner.minted.retain(|(e, _), _| e != env);
         let generation = inner.next_generation();
@@ -380,6 +436,7 @@ impl Vault {
             EnvEntry {
                 token_sha256,
                 bindings,
+                upstream: Arc::new(upstream),
                 generation,
             },
         );

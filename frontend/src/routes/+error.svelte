@@ -57,6 +57,6 @@
   }
 
   a:hover {
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 </style>

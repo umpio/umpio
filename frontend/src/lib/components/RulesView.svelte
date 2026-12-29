@@ -223,7 +223,7 @@
   }
 
   .icon.revoke:hover {
-    color: var(--halo-error);
+    color: var(--halo-danger);
   }
 
   .cfg {

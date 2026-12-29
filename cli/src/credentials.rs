@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use shared::creds::SSH_BINDING;
 use shared::ctl::VaultStatus;
+use shared::proxy::PROXY_BINDING;
 
 use crate::compile::{Compiled, Origin};
 use crate::config::EnvConfig;
@@ -68,6 +69,13 @@ pub fn of(
                     .as_ref()
                     .map(|s| s.hosts.clone())
                     .unwrap_or_default()
+            } else if binding == PROXY_BINDING {
+                compiled
+                    .policy
+                    .upstream_proxy
+                    .iter()
+                    .map(|p| p.authority())
+                    .collect()
             } else {
                 compiled
                     .policy
@@ -214,6 +222,10 @@ fn describe(
             (format!("Azure DevOps token for {what}"), change)
         }
         Origin::Ssh => ("SSH key, signed with in the vault".into(), None),
+        Origin::Proxy => (
+            "the company proxy's login".into(),
+            Some("umpio proxy login".into()),
+        ),
         Origin::Azure(aud) => (format!("Azure identity ({aud})"), None),
         Origin::Custom(name) => (format!("custom credential {name}"), None),
         Origin::Server(name) => (
@@ -249,7 +261,7 @@ fn lent_key(origin: &Origin) -> Option<String> {
         Origin::Ssh => key("ssh", ""),
         Origin::Custom(name) => key("custom", name),
         Origin::Provider { provider, .. } => key("provider", provider),
-        Origin::Azure(_) | Origin::Server(_) => return None,
+        Origin::Azure(_) | Origin::Server(_) | Origin::Proxy => return None,
     })
 }
 
@@ -268,7 +280,7 @@ mod tests {
 
     #[test]
     fn each_credential_says_what_it_is_for_where_it_goes_and_how_to_change_it() {
-        let cfg: EnvConfig = toml::from_str(
+        let mut cfg: EnvConfig = toml::from_str(
             r#"
 agents = ["claude"]
 [credentials.anthropic]
@@ -285,6 +297,13 @@ secret = "op://Dev/billing/key"
 "#,
         )
         .unwrap();
+        cfg.proxy = Some(
+            toml::from_str(
+                "url = \"http://proxy.corp.example:8080\"\n\
+                 login = { username = \"jdoe\", password = \"keyring:umpio/proxy\" }\n",
+            )
+            .unwrap(),
+        );
         let c = crate::compile::compile("web", &cfg, None, &[]).unwrap();
         assert!(
             c.bindings.keys().eq(c.origins.keys()),
@@ -328,6 +347,11 @@ secret = "op://Dev/billing/key"
         assert_eq!(custom.what, "custom credential billing");
         assert_eq!(custom.change, None);
         assert_eq!(custom.hosts, ["api.example.com"]);
+
+        let proxy = row(PROXY_BINDING);
+        assert_eq!(proxy.what, "the company proxy's login");
+        assert_eq!(proxy.hosts, ["proxy.corp.example:8080"]);
+        assert_eq!(proxy.change.as_deref(), Some("umpio proxy login"));
 
         // What the vault holds that no env uses: left from a credential since changed.
         assert_eq!(unused(&vault, &rows), ["op://Old/gone"]);

@@ -9,8 +9,8 @@ use shared::policy::Policy;
 use tokio::io::AsyncWriteExt;
 use tokio::net::UnixListener;
 
-use crate::resolve::LookupError;
 use crate::state::State;
+use shared::resolve::LookupError;
 
 pub async fn serve(state: Arc<State>, listener: UnixListener) {
     loop {
@@ -64,7 +64,7 @@ async fn lookup(state: &State) -> CtlResponse {
             addresses: 0,
         });
     };
-    match crate::resolve::lookup(&host, 443, std::time::Duration::from_secs(5)).await {
+    match shared::resolve::lookup(&host, 443, std::time::Duration::from_secs(5)).await {
         // The resolver answered: no such name, or no address.
         Err(LookupError::NoName(_) | LookupError::NoAddress(_)) => CtlResponse::ok(LookupReply {
             host: Some(host),
@@ -94,6 +94,7 @@ fn dispatch(state: &State, mut op: GateCtl) -> CtlResponse {
             ca_pem_sha256: state.ca().map(|ca| ca.pem_sha256.clone()),
             vault_configured: state.vault().is_some(),
             pending_requests: state.requests().pending(),
+            proxy: state.policy().upstream_proxy.is_some(),
         }),
         GateCtl::ApplyPolicy { policy } => {
             if !policy.env.is_empty() && policy.env != state.cfg.env {

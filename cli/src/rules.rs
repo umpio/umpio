@@ -244,7 +244,8 @@ impl Asked<'_> {
 /// The risks of adding `rule` to an env with `policy` under `baseline`, or why it is refused:
 /// refused when it is invalid, the baseline refuses it, or it is a tunnel over a host where the
 /// gate strips credentials, guards writes or applies a deny (see `Policy::tunnel_bypass`); a
-/// risk when it covers a host the gate puts one of your credentials on.
+/// risk when it covers a host the gate puts one of your credentials on, or names the company
+/// proxy resolves (`Policy::proxied_names`).
 fn risks(policy: &Policy, baseline: &Baseline, rule: &Rule, asked: Asked) -> Result<Vec<String>> {
     let issues = validate_rule(rule, asked.origin());
     if let Some(e) = issues.iter().find(|i| i.severity == Severity::Error) {
@@ -260,6 +261,7 @@ fn risks(policy: &Policy, baseline: &Baseline, rule: &Rule, asked: Asked) -> Res
     }
     let mut out: Vec<String> = issues.into_iter().map(|i| i.message).collect();
     out.extend(policy.credentials_reached(rule));
+    out.extend(policy.proxied_names(rule));
     Ok(out)
 }
 

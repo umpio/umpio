@@ -373,7 +373,7 @@
   }
 
   .warn {
-    color: var(--halo-error);
+    color: var(--halo-warning);
   }
 
   .buttons {

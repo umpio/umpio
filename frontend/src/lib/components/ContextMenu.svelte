@@ -121,7 +121,7 @@
 
   .ctx button:hover:not([disabled]) {
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   .ctx button[disabled] {
@@ -130,7 +130,7 @@
   }
 
   .ctx button.danger:not([disabled]) {
-    color: var(--halo-error);
+    color: var(--halo-danger);
   }
 
   .hint {

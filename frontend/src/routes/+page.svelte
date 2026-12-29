@@ -480,7 +480,7 @@
   }
 
   .busy {
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     font-size: 12px;
   }
 
@@ -504,7 +504,7 @@
 
   .icon.active {
     background: var(--halo-accent-soft);
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 
   .shell {

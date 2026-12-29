@@ -12,16 +12,14 @@
       case "keep":
         return { text: "open", cls: "outline" };
       case "pinned":
-        return { text: "pinned?", cls: "accent" };
+        return { text: "pinned?", cls: "warn" };
       // What was blocked a rule allows now: the denials are history.
       case "allowed_now":
       case "rule":
       case "nothing":
         return { text: "allowed", cls: "plain" };
       default:
-        return h.allowed === 0
-          ? { text: "blocked", cls: "bad" }
-          : { text: "partly", cls: "accent" };
+        return h.allowed === 0 ? { text: "blocked", cls: "bad" } : { text: "partly", cls: "warn" };
     }
   }
 

@@ -315,6 +315,11 @@ export type GateStatus = {
   ca_pem_sha256: string | null;
   vault_configured: boolean;
   pending_requests: number;
+  /**
+   * Whether the gate's policy sends egress through a company proxy; `false` from a gate
+   * older than umpio 0.9.3, which takes such a policy and leaves the proxy out.
+   */
+  proxy: boolean;
 };
 
 /** Whether the env holds something it installs. */
@@ -869,6 +874,8 @@ export type UmpioEvent = {
   binding?: string;
   /** The agent an [`EventKind::Agent`] event is of (`claude-code`). */
   agent?: string;
+  /** How it left, where a company proxy is set. */
+  via?: Via;
 };
 
 export type VaultEnvSummary = {
@@ -918,6 +925,12 @@ export type VaultView = {
 };
 
 export type Verdict = "allow" | "deny";
+
+/**
+ * How a request or tunnel the gate let through left, where a company proxy is set
+ * (`crate::proxy`).
+ */
+export type Via = "proxy" | "direct";
 
 /** The disk holding envs, as the UI shows it. */
 export type VmDisk = {

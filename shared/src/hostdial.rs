@@ -1,18 +1,95 @@
-//! Apple's `container`: the gate's VM leaves through macOS's NAT, which translates only out of
-//! the Mac's primary interface, so a host the Mac routes over a VPN never answers. An address a
-//! rule with private access allows, public ones too (`host::leaves_host`), is dialed by the
-//! watcher on the Mac instead, over links it keeps open to `dial.sock`: a dial takes one, names
-//! the vetted address on one line (`dial 10.10.0.8:443`), and reads one answer line (`ok`,
-//! `refused …`, `failed …`) before the link carries the connection. One dial per link.
+//! Apple's `container`: a VM leaves through macOS's NAT, which translates only out of the
+//! Mac's primary interface, so a host the Mac routes over a VPN never answers. The gate (an
+//! address a rule with private access allows, public ones too, `host::leaves_host`) and the
+//! vault (the company proxy) have the watcher dial such an address on the Mac instead, over
+//! links it keeps open to their `dial.sock`: a dial takes one, names the vetted address on one
+//! line (`dial 10.10.0.8:443`), and reads one answer line (`ok`, `refused …`, `failed …`)
+//! before the link carries the connection. One dial per link.
 
+use std::collections::VecDeque;
+use std::io::ErrorKind;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 
-use crate::uplink::{Idle, pool};
+/// What the watcher answers for one of the Mac's own addresses (`cli/src/hostdial.rs`).
+pub const OWN_ADDRESS: &str = "this Mac's own address";
+
+/// How long a connection waits for a link before it fails (the watcher opens new ones within
+/// a tick of the container starting, and one at once after each that is used).
+const WAIT: Duration = Duration::from_secs(8);
+/// Idle links kept; the watcher holds fewer.
+const IDLE: usize = 16;
+
+/// Links the watcher opened, oldest first, waiting to carry a connection.
+#[derive(Default)]
+pub struct Idle {
+    links: Mutex<VecDeque<UnixStream>>,
+    ready: Notify,
+}
+
+impl Idle {
+    fn links(&self) -> std::sync::MutexGuard<'_, VecDeque<UnixStream>> {
+        self.links.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The oldest link still open.
+    fn pop(&self) -> Option<UnixStream> {
+        let mut links = self.links();
+        while let Some(l) = links.pop_front() {
+            if open(&l) {
+                return Some(l);
+            }
+        }
+        None
+    }
+
+    pub fn push(&self, link: UnixStream) {
+        let mut links = self.links();
+        links.retain(open);
+        if links.len() < IDLE {
+            links.push_back(link);
+        }
+        drop(links);
+        self.ready.notify_one();
+    }
+
+    /// The oldest open link, waiting up to [`WAIT`] for one.
+    pub async fn take(&self) -> Option<UnixStream> {
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            let ready = self.ready.notified();
+            if let Some(l) = self.pop() {
+                return Some(l);
+            }
+            tokio::time::timeout_at(deadline, ready).await.ok()?;
+        }
+    }
+}
+
+/// Idle, a link has nothing to read: one that reads as ended was closed by the host, and one
+/// with bytes waiting was not opened by the watcher.
+fn open(link: &UnixStream) -> bool {
+    matches!(link.try_read(&mut [0u8; 1]), Err(e) if e.kind() == ErrorKind::WouldBlock)
+}
+
+/// A pool filled with the links that come on `listener`.
+pub fn pool(listener: UnixListener) -> Arc<Idle> {
+    let idle = Arc::new(Idle::default());
+    let pool = idle.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Ok((link, _)) = listener.accept().await {
+                pool.push(link);
+            }
+        }
+    });
+    idle
+}
 
 /// An answer line's longest; the watcher writes far less.
 const MAX_ANSWER: usize = 256;
@@ -25,8 +102,8 @@ pub struct HostDial {
 pub enum HostDialError {
     /// No link came in time: the watcher isn't running.
     NoLink,
-    /// The watcher won't dial the address (this Mac's own, a runtime network): the gate dials
-    /// it itself, as without a dialer.
+    /// The watcher won't dial the address (this Mac's own, a runtime network): the container
+    /// dials it itself, as without a dialer.
     Refused(String),
     /// The watcher tried and couldn't connect.
     Failed(String),

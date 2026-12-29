@@ -355,7 +355,7 @@
     </p>
     {#if req.status === "pending" && denied}
       <div class="denied" role="alert">
-        <p class="warn">The gate denied the install {denied.hosts.join(", ")}.</p>
+        <p class="error small">The gate denied the install {denied.hosts.join(", ")}.</p>
         <p class="muted small">{denied.failed}</p>
         <p class="small">
           Allow {denied.hosts.length === 1 ? "it" : "them"} for this env's installs and try again? Kept
@@ -420,9 +420,9 @@
     {#if req.status === "pending"}
       <div class="check" role="status" aria-live="polite" aria-busy={checking}>
         {#if refused}
-          <p class="warn">{refused}</p>
+          <p class="error small">{refused}</p>
         {:else if unchecked}
-          <p class="warn">
+          <p class="error small">
             Couldn't check what approving it risks: {unchecked}
             <button type="button" class="btn" onclick={() => retry++}>Check again</button>
           </p>

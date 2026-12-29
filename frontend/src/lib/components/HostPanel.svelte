@@ -273,7 +273,7 @@
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     font-size: 12px;
     cursor: pointer;
   }
@@ -287,7 +287,7 @@
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     font-size: 12px;
     cursor: pointer;
   }
@@ -307,7 +307,7 @@
   .why {
     margin: 4px 0 0;
     padding: 6px 8px;
-    border-left: 2px solid var(--halo-error);
+    border-left: 2px solid var(--halo-danger);
     font-size: 13px;
   }
 
@@ -357,7 +357,7 @@
   }
 
   .v.deny {
-    color: var(--halo-error);
+    color: var(--halo-danger);
   }
 
   .what {

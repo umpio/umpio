@@ -2,7 +2,6 @@
 //! permissions. The App private key never leaves the vault.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -39,7 +38,7 @@ pub fn app_jwt(app_id: &str, key_pem: &str) -> Result<Zeroizing<String>> {
 }
 
 pub async fn installation_token(
-    tls: &Arc<rustls::ClientConfig>,
+    way: &upstream::Way,
     api_base: &str,
     app_id: &str,
     installation_id: u64,
@@ -60,7 +59,7 @@ pub async fn installation_token(
         ("x-github-api-version", "2022-11-28"),
     ];
     let (status, text) =
-        upstream::post(tls, &url, &headers, "application/json", body.to_string()).await?;
+        upstream::post(way, &url, &headers, "application/json", body.to_string()).await?;
     if status != 201 {
         bail!(
             "GitHub refused the token request ({status}): {}",

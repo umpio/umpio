@@ -440,6 +440,17 @@ jobs:
             echo "v$version is tagged already"; exit 1
           fi
           echo "version=$version" >>"$GITHUB_OUTPUT"
+      # The release's notes, shown before Ship.
+      - id: notes
+        if: steps.check.outputs.version != ''
+        uses: eetu/actions/release-notes@22105e17aed5ade37e93ccb2c670477aa0076109 # v1.0.0
+        with:
+          tag: v${{ steps.check.outputs.version }}
+      - name: The release's notes in the summary
+        if: steps.check.outputs.version != ''
+        env:
+          NOTES: ${{ steps.notes.outputs.notes-file }}
+        run: cat "$NOTES" >>"$GITHUB_STEP_SUMMARY"
 
   # The one check to require: skipped jobs never report, and a skipped required check would
   # hold a pull request forever.

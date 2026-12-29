@@ -287,7 +287,7 @@
   }
 
   .dot.err {
-    border-color: var(--halo-error);
+    border-color: var(--halo-danger);
   }
 
   .pill {
@@ -302,8 +302,8 @@
   }
 
   .pill.warn {
-    background: color-mix(in srgb, var(--halo-error) 15%, transparent);
-    color: var(--halo-error);
+    background: var(--halo-warning-soft);
+    color: var(--halo-warning);
   }
 
   .pill.accent {
@@ -314,7 +314,7 @@
   .pill.open {
     border: 1px solid var(--halo-accent);
     background: transparent;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     white-space: nowrap;
   }
 
@@ -377,6 +377,6 @@
   }
 
   :global(.accent-icon) {
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
   }
 </style>

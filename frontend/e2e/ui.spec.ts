@@ -170,7 +170,7 @@ test("a runtime that didn't answer is said beside the envs and on the env", asyn
   await expect(page.getByRole("alert").filter({ hasText: "didn't answer" })).toHaveText(error);
   await page.getByRole("button", { name: /^web/ }).click();
   await expect(page.getByText("dev unknown, gate unknown")).toBeVisible();
-  await expect(page.locator(".panel .warn").filter({ hasText: error })).toBeVisible();
+  await expect(page.locator(".panel .error").filter({ hasText: error })).toBeVisible();
 });
 
 /** The API's GETs per path from the page (its event stream aside), and waits on them. */

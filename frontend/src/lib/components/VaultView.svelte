@@ -23,8 +23,8 @@
 
   const STATES: Record<CredState, { text: string; cls: string; hint: string }> = {
     loaded: { text: "loaded", cls: "plain", hint: "the vault holds it" },
-    missing: { text: "missing", cls: "bad", hint: "not read yet: unlock reads it" },
-    locked: { text: "locked", cls: "bad", hint: "the vault is locked: unlock" },
+    missing: { text: "missing", cls: "warn", hint: "not read yet: unlock reads it" },
+    locked: { text: "locked", cls: "warn", hint: "the vault is locked: unlock" },
     not_up: { text: "env not up", cls: "muted", hint: "registered when the env next starts" },
   };
 
@@ -146,7 +146,7 @@
           {#each authCommands(e.name, e) as cmd (cmd)}<CopyCommand {cmd} />{/each}
         </div>
       {/each}
-      {#each v.errors as e, n (n)}<p class="warn note">{e}</p>{/each}
+      {#each v.errors as e, n (n)}<p class="error small note">{e}</p>{/each}
     {/if}
   </div>
 </section>

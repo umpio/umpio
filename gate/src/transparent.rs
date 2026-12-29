@@ -127,18 +127,16 @@ async fn conn(state: Arc<State>, stream: TcpStream, dst: SocketAddr, slot: Slot)
         .map(|r| (label.clone(), r.id.clone(), r.rule.allow_private));
     if let Some((host, rule_id, allow_private)) = rule {
         match crate::upstream::dial_tcp(&state, &host, port, allow_private).await {
-            Ok(upstream) => {
+            Ok((upstream, went)) => {
                 let _slot = slot;
-                crate::proxy::splice(
-                    state,
-                    stream,
-                    upstream,
+                let to = crate::proxy::Tunneled {
                     host,
                     port,
                     rule_id,
-                    Intake::Transparent,
-                )
-                .await;
+                    intake: Intake::Transparent,
+                    via: went.said(&state),
+                };
+                crate::proxy::splice(state, stream, upstream, to).await;
             }
             Err(crate::upstream::DialError::Denied(reason)) => {
                 direct(&state, &label, port, reason.message(&host));

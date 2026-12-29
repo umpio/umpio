@@ -57,7 +57,7 @@
     align-items: center;
     width: fit-content;
     margin-bottom: 4px;
-    color: var(--halo-accent);
+    color: var(--halo-accent-ink);
     text-decoration: none;
   }
 

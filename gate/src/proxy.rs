@@ -118,7 +118,7 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
         .tunnel_rule(&host, port, Utc::now())
         .map(|r| (r.id.clone(), r.rule.allow_private));
     if let Some((rule_id, allow_private)) = tunnel {
-        let upstream = match dial_tcp(&state, &host, port, allow_private).await {
+        let (upstream, went) = match dial_tcp(&state, &host, port, allow_private).await {
             Ok(s) => s,
             Err(DialError::Denied(reason)) => {
                 state.events.deny_conn(
@@ -137,11 +137,19 @@ async fn connect(state: Arc<State>, slot: Slot, req: Request<Incoming>) -> Respo
                 return respond::plain(StatusCode::BAD_GATEWAY, format!("{msg}\n"));
             }
         };
+        let via = went.said(&state);
         tokio::spawn(async move {
             let _slot = slot;
             if let Ok(upgraded) = hyper::upgrade::on(req).await {
                 let client = TokioIo::new(upgraded);
-                splice(state, client, upstream, host, port, rule_id, Intake::Proxy).await;
+                let to = Tunneled {
+                    host,
+                    port,
+                    rule_id,
+                    intake: Intake::Proxy,
+                    via,
+                };
+                splice(state, client, upstream, to).await;
             }
         });
         return Response::new(empty());
@@ -231,11 +239,15 @@ pub async fn splice<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     state: Arc<State>,
     client: C,
     upstream: Box<dyn crate::upstream::Io>,
-    host: String,
-    port: u16,
-    rule_id: String,
-    intake: Intake,
+    to: Tunneled,
 ) {
+    let Tunneled {
+        host,
+        port,
+        rule_id,
+        intake,
+        via,
+    } = to;
     let started = std::time::Instant::now();
     let mut upstream = upstream;
     let watch_state = state.clone();
@@ -275,6 +287,16 @@ pub async fn splice<C: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         bytes_up: Some(piped.up),
         bytes_down: Some(piped.down),
         ms: Some(started.elapsed().as_millis() as u64),
+        via,
         ..Default::default()
     });
+}
+
+/// Where a tunnel goes, the rule that let it, and how it left (for its event).
+pub struct Tunneled {
+    pub host: String,
+    pub port: u16,
+    pub rule_id: String,
+    pub intake: Intake,
+    pub via: Option<shared::events::Via>,
 }

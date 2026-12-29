@@ -52,7 +52,7 @@
         {/if}
       </div>
     {:else if status.state === "invalid"}
-      <p class="small warn">not applied: {status.error}</p>
+      <p class="small error">not applied: {status.error}</p>
     {:else if status.state === "removed"}
       <p class="small muted">gone from the project; the accepted settings still apply</p>
       <button class="btn" onclick={() => run("forget")} disabled={!!app.busy}>Drop them</button>
