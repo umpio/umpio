@@ -2750,6 +2750,38 @@ fn doctor_network_fails_on_a_company_proxy_that_doesnt_answer() {
 }
 
 #[test]
+fn doctor_says_when_umpios_vm_runs_an_older_gvisor() {
+    let h = Home::new();
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    let gvisor = |path: &str| {
+        std::fs::write(
+            &global,
+            format!("{text}connection = \"umpio\"\ngvisor = \"{path}\"\n"),
+        )
+        .unwrap();
+        flat(&h.run(&["doctor"]).stdout)
+    };
+    for (path, says) in [
+        ("/usr/local/lib/gvisor/umpio-runsc", "an older release"),
+        (
+            "/usr/local/lib/gvisor-20261019.0/umpio-runsc",
+            "release 20261019.0",
+        ),
+    ] {
+        let said = gvisor(path);
+        assert!(
+            said.contains(&format!(
+                "gVisor: new dev containers run {says}; `umpio setup` installs"
+            )),
+            "{said}"
+        );
+    }
+    let said = gvisor("/usr/bin/runsc");
+    assert!(!said.contains("`umpio setup` installs"), "{said}");
+}
+
+#[test]
 fn doctor_says_when_this_machines_proxy_isnt_the_one_envs_use() {
     let h = Home::new();
     // Lowercase first, as curl reads them: whatever this machine's shell sets loses to these.

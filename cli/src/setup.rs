@@ -1205,6 +1205,18 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 machine::kernel()
             ),
         });
+        if let Some(p) = ctx.global.gvisor.as_deref().filter(|p| {
+            machine::is_umpio(ctx.rt.connection.as_deref())
+                && machine::umpio_wrapper(p)
+                && *p != machine::runsc_path()
+        }) {
+            let old = machine::wrapper_release(p)
+                .map_or_else(|| "an older release".into(), |r| format!("release {r}"));
+            out.say(format!(
+                "gVisor: new dev containers run {old}; `umpio setup` installs {}",
+                machine::GVISOR_RELEASE
+            ));
+        }
     }
     let mut missing = Vec::new();
     for c in ["gate", "vault", "tools", "base"] {
