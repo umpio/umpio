@@ -719,19 +719,23 @@ pub fn seal_wsl(bin: &str) -> Result<()> {
     )
 }
 
+/// Give the machine's user `count` subordinate IDs. The migrate takes the new IDs into a new
+/// user namespace, which the API service has to join: a service already running (`machine
+/// start` started it) keeps the old one, where the mounts of containers made over `ssh`
+/// (every gVisor env's) aren't seen, so each `exec` into them fails.
+fn subordinate_ids_script(count: u32) -> String {
+    format!(
+        "set -e; u=$(id -un); want=\"$u:100000:{count}\"; \
+         if [ \"$(cat /etc/subuid)\" != \"$want\" ] || [ \"$(cat /etc/subgid)\" != \"$want\" ]; then \
+           echo \"$want\" | sudo tee /etc/subuid /etc/subgid >/dev/null; podman system migrate; \
+           systemctl --user try-restart podman.service 2>/dev/null || true; \
+         fi"
+    )
+}
+
 /// Give the machine's user enough subordinate IDs for a range per env, and install gVisor.
 pub fn prepare(bin: &str) -> Result<()> {
-    let count = ID_RANGE * ID_RANGES;
-    ssh(
-        bin,
-        &format!(
-            "set -e; u=$(id -un); want=\"$u:100000:{count}\"; \
-             if [ \"$(cat /etc/subuid)\" != \"$want\" ] || [ \"$(cat /etc/subgid)\" != \"$want\" ]; then \
-               echo \"$want\" | sudo tee /etc/subuid /etc/subgid >/dev/null; podman system migrate; \
-             fi"
-        ),
-    )
-    .context("configure subordinate IDs")?;
+    ssh(bin, &subordinate_ids_script(ID_RANGE * ID_RANGES)).context("configure subordinate IDs")?;
     let have = ssh(
         bin,
         &format!("{GVISOR_DIR}/runsc --version 2>/dev/null | head -1"),
@@ -844,6 +848,49 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+    /// What `subordinate_ids_script` runs in a VM whose `/etc/subuid` reads `current`, with
+    /// stand-ins for the commands it calls.
+    #[cfg(unix)]
+    fn ids_script_runs(current: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let log = d.join("log");
+        for (name, body) in [
+            ("id", "echo core".to_string()),
+            ("cat", format!("echo '{current}'")),
+            (
+                "sudo",
+                "echo \"sudo $*\" >> \"$LOG\"; while read -r _; do :; done".into(),
+            ),
+            ("podman", "echo \"podman $*\" >> \"$LOG\"".into()),
+            ("systemctl", "echo \"systemctl $*\" >> \"$LOG\"".into()),
+        ] {
+            let bin = d.join(name);
+            std::fs::write(&bin, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let out = std::process::Command::new("/bin/sh")
+            .args(["-c", &super::subordinate_ids_script(65_536)])
+            .env("PATH", d)
+            .env("LOG", &log)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::fs::read_to_string(&log).unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn new_subordinate_ids_restart_the_api_service_into_their_namespace() {
+        assert_eq!(
+            ids_script_runs("core:100000:1000000"),
+            "sudo tee /etc/subuid /etc/subgid\npodman system migrate\n\
+             systemctl --user try-restart podman.service\n"
+        );
+        assert_eq!(ids_script_runs("core:100000:65536"), "");
+    }
+
     #[test]
     fn umpios_vm_downloads_and_starts_with_the_company_proxy_envs_go_through() {
         use std::ffi::OsStr;
