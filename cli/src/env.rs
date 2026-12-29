@@ -1126,9 +1126,9 @@ fn fill_workspace(
                 }
             }
             (None, Some(url)) => {
-                let locked = repos::creds_locked(ctx, env);
+                let creds = repos::CloneCreds::of(ctx, env, &p.compiled);
                 if let Err(e) =
-                    repos::clone_workspace(ctx, env, url, ws.branch.as_deref(), locked, &p.cfg)
+                    repos::clone_workspace(ctx, env, url, ws.branch.as_deref(), &creds, &p.cfg)
                 {
                     if repos::undecline(ctx, env, url)? {
                         crate::progress::note(&format!(
@@ -1213,11 +1213,11 @@ fn seed_repos(
     seeded_repos: &BTreeSet<String>,
 ) -> Result<(repos::Seeded, bool)> {
     let seeded = if copy_folders {
-        repos::seed(ctx, env, &p.cfg, seeded_repos)
+        repos::seed(ctx, env, &p.cfg, &p.compiled, seeded_repos)
     } else {
         let mut held = p.cfg.clone();
         held.workspace.repos.retain(|_, r| r.dir.is_none());
-        repos::seed(ctx, env, &held, seeded_repos)
+        repos::seed(ctx, env, &held, &p.compiled, seeded_repos)
     };
     let repos = seeded.done.clone();
     let cloned = repos.iter().any(|n| {

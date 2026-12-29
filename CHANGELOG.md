@@ -16,6 +16,8 @@ release may break.
 
 - In the light theme, `umpio ui`'s red and orange text was too faint to read (below 3:1); it
   now has at least 4.5:1 contrast.
+- After a token was rotated in the secret store, `umpio up` cloned with the vault's old one and
+  failed. It now reads a refused token again and retries, and the hint asks whether it expired.
 
 ## [0.9.3] - 2026-12-18
 

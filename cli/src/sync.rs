@@ -135,6 +135,21 @@ fn bind_message(env: &str, state: &EnvState, compiled: &Compiled) -> VaultCtl {
     }
 }
 
+/// The refs this command read from the secret store: any other the vault holds, it held
+/// before, and a secret rotated since still has its old value there.
+static READ: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Whether this command read `secret_ref` from the secret store.
+pub fn read_now(secret_ref: &str) -> bool {
+    READ.lock().is_ok_and(|r| r.contains(secret_ref))
+}
+
+fn remember_read(batch: &secrets::ResolvedBatch) {
+    if let Ok(mut r) = READ.lock() {
+        r.extend(batch.values.keys().cloned());
+    }
+}
+
 /// Load those of `refs` the vault is missing, prompting the user's secret store only for
 /// them, and with `renew` the `azcli:` tokens it holds too (one loaded in an earlier session may
 /// have expired); `whose` names them for the user. Each loads on its own: one that doesn't
@@ -157,6 +172,7 @@ pub fn load_secrets(ctx: &Ctx, refs: &BTreeSet<String>, whose: &str, renew: bool
             ),
             || secrets::resolve_batch(&ctx.global, &missing),
         );
+        remember_read(&batch);
         if !batch.values.is_empty() {
             let load = VaultCtl::Load {
                 secrets: std::mem::take(&mut batch.values),
@@ -341,6 +357,7 @@ pub struct Reloaded {
 /// so one locked meanwhile stays empty.
 pub fn reload(ctx: &Ctx, refs: &BTreeSet<String>, held_only: bool) -> Result<Reloaded> {
     let mut batch = secrets::resolve_batch(&ctx.global, refs);
+    remember_read(&batch);
     let read = batch.values.len();
     let changed = if batch.values.is_empty() {
         0
