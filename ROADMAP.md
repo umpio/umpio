@@ -21,6 +21,9 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Plain HTTP inside a CONNECT** inspected as the gate inspects HTTP, instead of denied with
   the tunnel rule that would pass it.
 - **gVisor on Linux** set up by `umpio setup`.
+- **Dev containers in microVMs** (`isolation = "vm"`, on krun) once crun's krun handler has
+  `exec`, with gVisor kept where the host can't virtualize
+  ([design note](docs/design/microvm.md)).
 - **The UI's terminal in an origin of its own:** xterm.js in a sandboxed iframe the page
   passes bytes to, so a flaw in the emulator can't reach the approval controls.
 - **Nothing on the UI's page for the browser to pass on:** the terminal drawn by WebGL, not
