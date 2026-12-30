@@ -47,6 +47,9 @@ pub struct GlobalConfig {
     /// and its umpio.toml's `false` take precedence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo: Option<bool>,
+    /// A Docker daemon inside every env (default false); an env's own `docker` takes precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<bool>,
     /// Editor `umpio open` launches (`zed`, `code`, `cursor`, `ssh`); default: the first one
     /// installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -800,6 +803,9 @@ pub struct EnvConfig {
     /// config.toml and a umpio.toml's `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sudo: Option<bool>,
+    /// A Docker daemon inside the env (`umpio docker on`); overrides `docker` in config.toml.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker: Option<bool>,
     /// Overrides `idle_stop` in config.toml for this env.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_stop: Option<String>,
@@ -1132,6 +1138,18 @@ impl EnvConfig {
     /// `false` layered in), else config.toml's, else yes.
     pub fn sudo(&self, global: &GlobalConfig) -> bool {
         self.sudo.or(global.sudo).unwrap_or(true)
+    }
+
+    /// Whether the env runs a Docker daemon inside: its own choice, else config.toml's, else
+    /// no; never under a baseline that refuses it.
+    pub fn docker(&self, global: &GlobalConfig) -> bool {
+        self.baseline.refuses_docker().is_none() && self.docker_asked(global)
+    }
+
+    /// Whether the env's own file or config.toml asks for Docker inside, whatever the
+    /// baseline says.
+    pub fn docker_asked(&self, global: &GlobalConfig) -> bool {
+        self.docker.or(global.docker).unwrap_or(false)
     }
 }
 

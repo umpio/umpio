@@ -3,6 +3,7 @@
 //! ssh-agent socket (the key stays in the vault), and self-tests isolation.
 
 mod agent_setup;
+mod docker;
 mod from_luoto;
 mod gate;
 mod live;
@@ -117,11 +118,19 @@ enum Cmd {
         #[arg(long, default_value = ssh_agent::SOCKET)]
         socket: std::path::PathBuf,
     },
-    /// Serve the env's tun link to the gate (started by init.sh when `UMPIO_NET=tun`).
+    /// Hold Docker's socket and start dockerd at its first connection (started by init.sh when
+    /// `UMPIO_DOCKER=on`).
+    #[command(hide = true)]
+    Dockerd,
+    /// Serve the env's tun link to the gate (started by init.sh): connected to the gate's
+    /// socket, or with `--listen` on its own (Apple).
     #[command(hide = true)]
     Net {
-        #[arg(long, default_value = shared::dir!(dev_net, "net.sock"))]
-        socket: std::path::PathBuf,
+        #[arg(long)]
+        listen: bool,
+        /// The gate's socket, or with `--listen` the one to bind.
+        #[arg(long)]
+        socket: Option<std::path::PathBuf>,
     },
     /// List a folder and send its changes, for a live share (run by umpio's watcher).
     #[command(hide = true)]
@@ -211,9 +220,6 @@ enum Cmd {
     Selftest {
         #[arg(long)]
         json: bool,
-        /// host:port of a host-side probe listener that must be unreachable.
-        #[arg(long)]
-        probe: Option<String>,
         /// The env was made with `sudo = false`: check that no way leads to root.
         #[arg(long)]
         no_sudo: bool,
@@ -221,6 +227,14 @@ enum Cmd {
 }
 
 fn main() -> ExitCode {
+    // Run as `runc` (a link in Docker's folder, first on dockerd's PATH): the CA, then Docker's.
+    let mut args = std::env::args_os();
+    if args
+        .next()
+        .is_some_and(|a| std::path::Path::new(&a).file_name() == Some("runc".as_ref()))
+    {
+        return docker::runc(args.collect());
+    }
     let cli = Cli::parse();
     let result = match cli.cmd {
         Cmd::Status { json } => status(json),
@@ -272,7 +286,16 @@ fn main() -> ExitCode {
         Cmd::Relay { port } => relay(port),
         Cmd::Mcp => mcp::serve(),
         Cmd::SshAgent { socket } => ssh_agent::serve(&socket).map(|()| ExitCode::SUCCESS),
-        Cmd::Net { socket } => net::serve(&socket).map(|()| ExitCode::SUCCESS),
+        Cmd::Dockerd => docker::serve().map(|()| ExitCode::SUCCESS),
+        Cmd::Net { listen, socket } => {
+            let default = if listen {
+                shared::dir!(dev_net, "net.sock")
+            } else {
+                shared::LINK_SOCKET
+            };
+            let socket = socket.unwrap_or_else(|| default.into());
+            net::serve(&socket, listen).map(|()| ExitCode::SUCCESS)
+        }
         Cmd::LiveWatch {
             root,
             exclude,
@@ -297,11 +320,7 @@ fn main() -> ExitCode {
         Cmd::Root { set, argv } => root::run(&set, &argv),
         Cmd::Provision => provision::run(),
         Cmd::Pty { cmd } => pty::run(cmd),
-        Cmd::Selftest {
-            json,
-            probe,
-            no_sudo,
-        } => return selftest::run(json, probe.as_deref(), no_sudo),
+        Cmd::Selftest { json, no_sudo } => return selftest::run(json, no_sudo),
     };
     match result {
         Ok(code) => code,
@@ -353,6 +372,21 @@ fn sudo_text(off: bool) -> &'static str {
         "\nsudo: off, no root here: a system package comes through an install the user\n  \
          approves (sandbox request --package <name>); toolchains and user installs work\n  \
          as usual\n"
+    } else {
+        ""
+    }
+}
+
+/// Whether the env runs Docker inside: init.sh starts `sandbox dockerd`, which holds its socket.
+fn docker_on() -> bool {
+    std::path::Path::new(docker::SOCKET).exists()
+}
+
+fn docker_text(on: bool) -> &'static str {
+    if on {
+        "\ndocker: on, its daemon starts at the first `docker` command; its containers\n  \
+         reach only what this env may, and pull from the registries allowed above\n  \
+         (another: sandbox request --preset ghcr)\n"
     } else {
         ""
     }
@@ -452,6 +486,7 @@ where
         ));
     }
     out.push_str(sudo_text(sudo_off()));
+    out.push_str(docker_text(docker_on()));
     out.push_str(&live_text(&live_view()));
     if !s.recent_denials.is_empty() {
         out.push_str("\nrecent denials:\n");
@@ -1144,6 +1179,14 @@ mod tests {
         assert_eq!(sudo_text(false), "");
         let said = sudo_text(true);
         assert!(said.contains("sandbox request --package <name>"), "{said}");
+        assert!(said.lines().all(|l| l.chars().count() <= 80), "{said}");
+    }
+
+    #[test]
+    fn status_says_docker_is_on_and_where_its_images_come_from() {
+        assert_eq!(docker_text(false), "");
+        let said = docker_text(true);
+        assert!(said.contains("sandbox request --preset ghcr"), "{said}");
         assert!(said.lines().all(|l| l.chars().count() <= 80), "{said}");
     }
 

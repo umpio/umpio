@@ -41,6 +41,19 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
 - The boundary is runtime-agnostic: everything goes through `cli/src/runtime.rs` (podman,
   docker and Apple `container` flavours). Never call a runtime binary elsewhere; never rely on runtime DNS — the dev
   container's resolver and default route are the gate, set by umpio.
+- A dev container has no NIC on any runtime: its one path is a tun device to its gate
+  (`shared/src/tun.rs`, set up over netlink, which gVisor takes; `sandbox net` at the dev end,
+  `gate/src/system.rs` `tun_link` at the gate's), which passes only IPv4 from the dev's
+  address. On podman and Docker the dev runs `--network none` and connects to the gate's
+  socket in the env's `link` volume (read-only in the dev); on Apple the watcher joins the two
+  published sockets. The dev holds `NET_ADMIN`; under crun it gets `/dev/net/tun`, which
+  SELinux's `container_t` may not open: umpio's VM gets a policy module
+  (`machine::TUN_POLICY`), a Linux host enforcing SELinux gives `container_engine_t`
+  (`env::link_label`) to the gate, a crun dev and the vault the gate connects to. A runsc of
+  the user's runs a dev only with those two flags (`env::link_refused`). Under gVisor it runs on the link wrapper (`machine::Wrapper`:
+  `--network=none` for its own loopback, `--host-uds=open` for the socket). A dev container an
+  older umpio made (no `umpio.net` label) keeps its card and the env's internal network
+  (`env::bridged`) until `up --recreate`; nothing recreates it unasked.
 - The product's names in code (the project file, folders in containers, images, binaries, the
   instance, `UMPIO_` variables, labels, headers) come from `shared/src/identity.rs`, the UI's
   from `frontend/src/lib/identity.ts`; shell, Containerfile, justfile and CI files keep theirs.
@@ -257,13 +270,12 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   tmpfs.
 - `machine.rs` owns umpio's podman VM on macOS/Windows: no host mounts (a VM made by umpio
   0.7 or older may keep its read-only shares folder, which `doctor` accepts and nothing uses),
-  a subordinate ID range per env, gVisor plus the `umpio-runsc` wrapper (podman keeps a
-  container's runtime path but not its flags). The remote podman client can't choose a runtime, so gVisor containers are
+  a subordinate ID range per env, gVisor plus umpio's runsc wrappers (`machine::Wrapper`;
+  podman keeps a container's runtime path but not its flags), and the tun policy module. The remote podman client can't choose a runtime, so gVisor containers are
   created by podman inside the VM (`podman machine ssh`); every later call uses the connection.
-- On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no umpio VM. The
-  dev container has no NIC: its only path is the tun link to the gate (`shared/src/tun.rs`;
-  `sandbox net` at the dev end, `gate/src/system.rs` `tun_link` at the gate's), whose two
-  published sockets the watcher joins (`tunlink.rs`). Never give it a vmnet network: Apple's
+- On Apple's `container` (`Flavor::Apple`) every container is a VM; there is no umpio VM. Two
+  VMs share no socket, so the dev end of the tun link listens on a published socket and the
+  watcher joins it to the gate's (`tunlink.rs`). Never give the dev a vmnet network: Apple's
   are host-only and reach every Mac service listening on all interfaces. The gate is only on
   the env's NAT network, which `env::down` removes with the gate (a network whose containers
   start again can keep a silent DNS; `up` makes both anew); its vault socket is a broker
@@ -468,8 +480,8 @@ to one of these changes the test named for it, on purpose, and this list with it
   Rust types `ui/api.rs` sends and takes (`cli/tests/api_types.rs`); `cargo test` fails while
   the committed file differs, and `yarn typecheck` checks the UI and the e2e fixtures against it.
 - `just test` (unit), `just it` (integration), `just e2e` (pull-on-stop, gRPC, shares, mounts,
-  servers on this machine, an older config format, the UI's terminal, sudo off and a company
-  proxy of the test's own, against a runtime:
+  servers on this machine, an older config format, the UI's terminal, sudo off, a company
+  proxy of the test's own and Docker inside, against a runtime:
   envs made and removed in the `umpio-dev` instance), `just test-ui`
   (Playwright), `just test-ui-live` (the page against the built `umpio ui` on a stub runtime:
   CSP, lazy chunks, the terminal's socket), `just lint`, `just format`, `just shots` (the docs'

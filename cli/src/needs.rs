@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use shared::identity::PROJECT_FILE;
 use shared::profiles;
 
-use crate::config::{EnvConfig, EnvFile};
+use crate::config::{EnvConfig, EnvFile, GlobalConfig};
 use crate::env::Ctx;
 use crate::repos::Forge;
 use crate::text::{self, display};
@@ -43,6 +43,9 @@ pub struct Needs {
     /// accepts it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ca: BTreeMap<String, CaNeed>,
+    /// Docker inside the env, for compose or Testcontainers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docker: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -90,6 +93,8 @@ pub enum Need {
         pem: String,
     },
     Secret(String),
+    /// Docker inside the env: `umpio docker on`'s question.
+    Docker,
 }
 
 impl Need {
@@ -126,6 +131,9 @@ impl Need {
             pem: c.pem.clone(),
         }));
         out.extend(n.sandbox_secrets.iter().map(|s| Need::Secret(s.clone())));
+        if n.docker {
+            out.push(Need::Docker);
+        }
         out
     }
 
@@ -187,8 +195,9 @@ impl Need {
         }
     }
 
-    /// Whether the env's own file has it (a repo answered as public, `declined`, counts).
-    fn met(&self, cfg: &EnvConfig, declined: &BTreeSet<String>) -> bool {
+    /// Whether the env's own file has it (a repo answered as public, `declined`, counts), or
+    /// config.toml (`global`) for Docker.
+    fn met(&self, cfg: &EnvConfig, global: &GlobalConfig, declined: &BTreeSet<String>) -> bool {
         match self {
             Need::Github(r) => {
                 crate::repos::uncovered(&[github_url(r)], &cfg.credentials).is_empty()
@@ -205,6 +214,7 @@ impl Need {
                         && scopes(&had.hosts) == scopes(hosts)
             }),
             Need::Secret(n) => cfg.sandbox_secrets.contains_key(n),
+            Need::Docker => cfg.docker_asked(global),
         }
     }
 
@@ -216,6 +226,7 @@ impl Need {
             Need::Azure { .. } => "azure".into(),
             Need::Ca { name, .. } => format!("ca.{name}"),
             Need::Secret(n) => format!("sandbox_secrets.{n}"),
+            Need::Docker => "docker".into(),
         }
     }
 
@@ -248,6 +259,7 @@ impl Need {
                 )
             }
             Need::Secret(s) => format!("secret {}", display(s)),
+            Need::Docker => "Docker inside the env".into(),
         }
     }
 
@@ -291,6 +303,7 @@ impl Need {
                 pem_of(pem)
             ),
             Need::Secret(s) => format!("`umpio var set -e {{env}} {s} --ref <REF>`"),
+            Need::Docker => "`umpio docker on -e {env}`".into(),
         }
     }
 
@@ -311,7 +324,65 @@ impl Need {
             Need::Azure { subscriptions } => ask_azure(ctx, mode, env, own, subscriptions),
             Need::Ca { name, hosts, pem } => ask_ca(ctx, mode, env, name, hosts, pem, own),
             Need::Secret(n) => crate::vars::ask(ctx, mode, env, n, own),
+            Need::Docker => ask_docker(ctx, mode, env, own),
         }
+    }
+}
+
+/// Docker inside the env: where it can't run, the reason and its fix instead of a question.
+fn ask_docker(ctx: &Ctx, mode: Mode, env: &str, own: &EnvConfig) -> Result<bool> {
+    let on = own.docker_asked(&ctx.global);
+    if !on {
+        let cfg = crate::env::layered(ctx, env)?;
+        let why = (cfg.baseline.refuses_docker().map(str::to_string))
+            .or_else(|| crate::env::docker_refused(ctx, env, &cfg));
+        if let Some(why) = why {
+            let line = format!(
+                "The project's {PROJECT_FILE} needs Docker inside the env, which it can't have: \
+                 {why}"
+            );
+            out_text!("{}", text::wrap(&line, "", text::columns()));
+            return Ok(false);
+        }
+    }
+    let line = format!(
+        "The project's {PROJECT_FILE} needs Docker inside the env, for compose or Testcontainers: \
+         a daemon the env runs itself, whose containers reach only what the env may. To run \
+         them, the env's container holds every capability inside its isolation."
+    );
+    out_text!("{}", text::wrap(&line, "", text::columns()));
+    const DAEMON: &str = "the daemon starts at the first `docker` command";
+    let first = if mode == Mode::Missing {
+        (
+            None,
+            "Not now".to_string(),
+            "the env has no Docker".to_string(),
+        )
+    } else {
+        let what = if on { "turns it off" } else { "as now" };
+        (Some(false), "No Docker".to_string(), what.to_string())
+    };
+    let current = if on { " (current)" } else { "" };
+    let rows = vec![
+        first,
+        (
+            Some(true),
+            format!("Docker on{current}"),
+            DAEMON.to_string(),
+        ),
+    ];
+    let picked = crate::wizard::ask_menu(crate::wizard::Question {
+        text: format!("Docker inside env `{env}`?"),
+        rows,
+        at: 0,
+        help: crate::prompt::menu_help(mode.esc()),
+    })?;
+    match picked {
+        Some(Some(want)) if want != on => {
+            crate::commands::turn_docker(ctx, env, want)?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
@@ -468,12 +539,18 @@ pub fn review(n: &Needs) -> Vec<String> {
     Need::all(n).iter().map(Need::review).collect()
 }
 
-/// The snippets to add what the env's own file `cfg` lacks (repos answered as public,
-/// `declined`, need none).
-pub fn snippets(env: &str, n: &Needs, cfg: &EnvConfig, declined: &BTreeSet<String>) -> Vec<String> {
+/// The snippets to add what the env's own file `cfg` (over config.toml, `global`) lacks
+/// (repos answered as public, `declined`, need none).
+pub fn snippets(
+    env: &str,
+    n: &Needs,
+    cfg: &EnvConfig,
+    global: &GlobalConfig,
+    declined: &BTreeSet<String>,
+) -> Vec<String> {
     let missing: Vec<Need> = Need::all(n)
         .into_iter()
-        .filter(|x| !x.met(cfg, declined))
+        .filter(|x| !x.met(cfg, global, declined))
         .collect();
     grouped(env, &missing)
 }
@@ -503,7 +580,7 @@ fn grouped(env: &str, missing: &[Need]) -> Vec<String> {
         missing
             .iter()
             .filter(|x| !matches!(x, Need::Github(_) | Need::Secret(_)))
-            .map(Need::snippet),
+            .map(|x| x.snippet().replace("{env}", env)),
     );
     if !secrets.is_empty() {
         out.push(secrets.join("\n"));
@@ -537,7 +614,7 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
     };
     let asked: Vec<Need> = Need::all(&p.needs)
         .into_iter()
-        .filter(|n| mode == Mode::Change || (!n.met(&own, &declined) && !later(n)))
+        .filter(|n| mode == Mode::Change || (!n.met(&own, &ctx.global, &declined) && !later(n)))
         .collect();
     if asked.is_empty() {
         if mode == Mode::Change {
@@ -568,7 +645,10 @@ pub fn ask(ctx: &Ctx, env: &str, mode: Mode) -> Result<bool> {
         return Ok(false);
     }
     // A CA's question says what trusting it does.
-    if asked.iter().any(|n| !matches!(n, Need::Ca { .. })) {
+    if asked
+        .iter()
+        .any(|n| !matches!(n, Need::Ca { .. } | Need::Docker))
+    {
         println!(
             "\n{}",
             text::wrap(
@@ -827,17 +907,33 @@ mod tests {
                 && review[0].ends_with("trusted for *.corp.example"),
             "{review:?}"
         );
-        let snippet = snippets("web", &n, &EnvConfig::default(), &BTreeSet::new());
+        let snippet = snippets(
+            "web",
+            &n,
+            &EnvConfig::default(),
+            &GlobalConfig::default(),
+            &BTreeSet::new(),
+        );
         assert!(snippet[0].starts_with("[cas.corp]\nhosts = [\"*.corp.example\"]\npem = \"\"\""));
         // The snippet is what the env's file takes.
         let own: EnvConfig = toml::from_str(&snippet[0]).unwrap();
-        assert!(snippets("web", &n, &own, &BTreeSet::new()).is_empty());
+        assert!(snippets("web", &n, &own, &GlobalConfig::default(), &BTreeSet::new()).is_empty());
         // Another certificate under the name is asked again.
         let rotated = needs(&format!(
             "[ca.corp]\nhosts = [\"*.corp.example\"]\npem = \"\"\"\n{}\"\"\"\n",
             crate::trust::tests::ca_pem("Corp Root CA")
         ));
-        assert_eq!(snippets("web", &rotated, &own, &BTreeSet::new()).len(), 1);
+        assert_eq!(
+            snippets(
+                "web",
+                &rotated,
+                &own,
+                &GlobalConfig::default(),
+                &BTreeSet::new()
+            )
+            .len(),
+            1
+        );
 
         for (hosts, why) in [
             ("[]", "name the hosts"),
@@ -940,14 +1036,15 @@ host = "api.stripe.com"
 github = ["acme/web"]
 credentials = ["hetzner", "custom.stripe", "azure"]
 sandbox_secrets = ["DATABASE_URL"]
+docker = true
 "#,
         );
         let none = EnvConfig::default();
-        assert!(
-            Need::all(&n)
-                .iter()
-                .all(|x| !x.met(&none, &BTreeSet::new()))
-        );
+        assert!(Need::all(&n).iter().all(|x| !x.met(
+            &none,
+            &GlobalConfig::default(),
+            &BTreeSet::new()
+        )));
         let have: EnvConfig = toml::from_str(
             r#"
 [workspace]
@@ -966,10 +1063,14 @@ DATABASE_URL = "env:D"
         let declined: BTreeSet<String> = ["github:acme/web".to_string()].into();
         let left: Vec<String> = Need::all(&n)
             .iter()
-            .filter(|x| !x.met(&have, &declined))
+            .filter(|x| !x.met(&have, &GlobalConfig::default(), &declined))
             .map(Need::key)
             .collect();
-        assert_eq!(left, ["azure"]);
+        assert_eq!(left, ["azure", "docker"]);
+        // Docker on in config.toml is Docker on in every env.
+        let mut global = GlobalConfig::default();
+        global.docker = Some(true);
+        assert!(Need::Docker.met(&have, &global, &declined));
     }
 
     #[test]
@@ -978,13 +1079,20 @@ DATABASE_URL = "env:D"
             r#"
 github = ["acme/web", "acme/api"]
 sandbox_secrets = ["A", "B"]
+docker = true
 [azure]
 subscriptions = ["00000000-0000-0000-0000-00000000000a"]
 [custom.stripe]
 host = "api.stripe.com"
 "#,
         );
-        let s = snippets("web", &n, &EnvConfig::default(), &BTreeSet::new());
+        let s = snippets(
+            "web",
+            &n,
+            &EnvConfig::default(),
+            &GlobalConfig::default(),
+            &BTreeSet::new(),
+        );
         assert!(
             s[0].contains("repos = [\"acme/web\", \"acme/api\"]"),
             "{s:?}"
@@ -999,6 +1107,7 @@ host = "api.stripe.com"
                 .unwrap()
                 .starts_with("`umpio var set -e web A --ref <REF>`")
         );
-        assert_eq!(review(&n).len(), 6);
+        assert!(s.contains(&"`umpio docker on -e web`".to_string()), "{s:?}");
+        assert_eq!(review(&n).len(), 7);
     }
 }

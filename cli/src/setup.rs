@@ -24,6 +24,9 @@ pub struct RuntimeInfo {
     pub version_ok: bool,
     pub reachable: bool,
     pub detail: String,
+    /// Docker runs its containers under Sysbox.
+    #[serde(skip)]
+    pub sysbox: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,12 +114,14 @@ fn probe_runtime(flavor: Flavor, min: (u32, u32, u32)) -> Option<RuntimeInfo> {
             ),
         },
     };
+    let sysbox = flavor == Flavor::Docker && reachable && rt.sysbox();
     Some(RuntimeInfo {
         name: rt.bin,
         version,
         version_ok,
         reachable,
         detail,
+        sysbox,
     })
 }
 
@@ -263,11 +268,11 @@ fn option(runtime: RuntimeChoice, found: Option<&RuntimeInfo>, os: &str) -> Runt
             "Docker",
             DOCKER_MIN,
             if vm {
-                "containers in the Docker engine's VM; gVisor only where registered with it"
+                "containers in the Docker engine's VM, each in a user namespace of Sysbox's"
             } else {
-                "containers on this machine's kernel; gVisor only where registered with Docker"
+                "containers on this machine's kernel, each in a user namespace of Sysbox's"
             },
-            "https://docs.docker.com/engine/install/",
+            SYSBOX_URL,
         ),
     };
     // Setup starts Apple's service itself; the others have to be running.
@@ -318,6 +323,14 @@ pub fn runtime_options(
         ])
         .collect();
     let is_current = |o: &RuntimeOption| current == Some(o.runtime.flavor());
+    // Docker without Sysbox stays only for a machine already on it, until 0.10.
+    let plain = found("docker").is_some_and(|i| !i.sysbox);
+    for o in &mut options {
+        if o.runtime == RuntimeChoice::Docker && o.ready && plain && !is_current(o) {
+            o.ready = false;
+            o.status = format!("{}, without Sysbox", o.status);
+        }
+    }
     let start = options
         .iter()
         .position(|o| o.ready && is_current(o))
@@ -335,12 +348,17 @@ pub fn runtime_options(
 pub fn listing(options: &[RuntimeOption], wsl: Option<&str>) -> String {
     let mut out = String::from("no container runtime umpio runs on is ready here\n");
     for o in options {
+        let with = if o.runtime == RuntimeChoice::Docker {
+            " with Sysbox"
+        } else {
+            ""
+        };
         let product = match o.runtime {
             RuntimeChoice::Docker => "Docker Engine",
             _ => &o.label,
         };
         out.push_str(&format!(
-            "\n{product} {} or later: {}\n  {}\n  {}",
+            "\n{product} {} or later{with}: {}\n  {}\n  {}",
             o.min, o.status, o.description, o.url
         ));
     }
@@ -431,18 +449,21 @@ pub fn configured(global: &config::GlobalConfig) -> Option<Flavor> {
     }
 }
 
-/// What setup says once envs run on Docker, where setup adds no VM and no gVisor of its
-/// own: which kernel a dev container is on, and the one way to put gVisor under it.
-fn docker_note(os: &str) -> String {
+/// Where Sysbox, which Docker needs to run envs, is installed from.
+const SYSBOX_URL: &str = "https://github.com/nestybox/sysbox#installation";
+
+/// What setup says of Docker: where dev containers run, or on Docker without Sysbox, that it
+/// goes.
+fn docker_note(os: &str, sysbox: bool) -> String {
+    if !sysbox {
+        return crate::env::PLAIN_DOCKER.into();
+    }
     let kernel = if matches!(os, "macos" | "windows") {
         "the kernel of Docker's VM"
     } else {
         "this machine's kernel"
     };
-    format!(
-        "Docker: dev containers are plain containers on {kernel}, unless gVisor is \
-         registered with Docker and an env sets `oci_runtime = \"runsc\"` under `[resources]`."
-    )
+    format!("Docker: dev containers run under Sysbox on {kernel}, each in a user namespace.")
 }
 
 /// Starts the service of Apple's `container` where it is stopped, and restarts one that
@@ -487,6 +508,7 @@ pub fn build_images(rt: &Runtime, tag: &str) -> Result<()> {
         ("gate", vec!["-f", &file, "--target", "gate", &dir]),
         ("vault", vec!["-f", &file, "--target", "vault", &dir]),
         ("tools", vec!["-f", &file, "--target", "tools", &dir]),
+        ("docker", vec!["-f", &file, "--target", "docker", &dir]),
         ("base", vec!["-f", &base_file, &base_dir]),
     ];
     for (comp, args) in builds {
@@ -573,7 +595,15 @@ pub fn setup(o: SetupOpts) -> Result<ExitCode> {
     match choice {
         RuntimeChoice::Container => apple_start(o.yes)?,
         RuntimeChoice::Podman => podman_ready(&o, &d, &paths, &mut global)?,
-        RuntimeChoice::Docker => crate::progress::note(&docker_note(&d.os)),
+        RuntimeChoice::Docker => {
+            let sysbox = d.runtimes.iter().any(|r| r.name == "docker" && r.sysbox);
+            let note = docker_note(&d.os, sysbox);
+            if sysbox {
+                crate::progress::note(&note);
+            } else {
+                crate::progress::warn(&note);
+            }
+        }
     }
     let other = options
         .iter()
@@ -617,7 +647,8 @@ fn podman_ready(
     let rt = Runtime::from_config(global)?;
     if rt.flavor == Flavor::Podman && machine::supported() {
         // Envs run in umpio's own VM: none of your folders, an ID range per env, gVisor.
-        if !machine::exists(&rt.bin) {
+        let new = !machine::exists(&rt.bin);
+        if new {
             let memory = machine::host_memory_mib().map_or(4096, machine::half_memory_mib);
             let cpus = u32::try_from(d.cpus / 2).unwrap_or(2).max(2);
             machine::create(&rt.bin, cpus, memory)?;
@@ -636,6 +667,7 @@ fn podman_ready(
             );
         }
         machine::wrapper_written(paths)?;
+        machine::current_policy(paths, &rt.bin, new)?;
         global.connection = Some(machine::name().into());
         global.gvisor = Some(machine::runsc_path());
         out!(
@@ -648,12 +680,7 @@ fn podman_ready(
             Some(runsc) => {
                 let wrapper = paths.data.join(shared::identity::RUNSC_WRAPPER);
                 std::fs::create_dir_all(&paths.data)?;
-                std::fs::write(&wrapper, machine::runsc_wrapper(&runsc))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
-                }
+                machine::local_wrappers(&wrapper, &runsc)?;
                 machine::wrapper_written(paths)?;
                 Some(wrapper.display().to_string())
             }
@@ -1234,6 +1261,11 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
     if let Some(hint) = missing_images_hint(&missing) {
         out.say(hint.into());
     }
+    // Only a Docker env needs it, and its `up` pulls it.
+    let docker = ctx.image("docker");
+    if ctx.rt.image_exists(&docker) {
+        out.say(format!("image {docker}: ok"));
+    }
     if network && let Some((passed, line)) = network_check(ctx) {
         // Behind a company proxy nothing leads out directly; envs go through the proxy.
         match &proxied {
@@ -1276,30 +1308,6 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         }
         Err(_) => out.say("vault: not running (starts with the first `umpio up`)".into()),
     }
-    let probe_port = 47_000 + (rand::random::<u16>() % 1000);
-    let probe_name = format!("{}-{probe_port}", shared::identity::PROBE_BANNER);
-    // A host-network listener on the env's gateway; Apple's dev containers have no network.
-    let probe = crate::progress::wait("starting a probe for the self-tests", || {
-        if ctx.rt.flavor == Flavor::Apple {
-            bail!("no host network");
-        }
-        ctx.rt.run([
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            &probe_name,
-            "--network",
-            "host",
-            &ctx.image("tools"),
-            "sh",
-            "-c",
-            &format!(
-                "while true; do echo {} | nc -l -p {probe_port}; done",
-                shared::identity::PROBE_BANNER
-            ),
-        ])
-    });
     for env_name in config::list_envs(&ctx.paths)? {
         if let Some(n) = crate::ca::notice(&ctx.paths.env_state(&env_name), &env_name) {
             out.say(format!("env {env_name}: CA {n}"));
@@ -1308,13 +1316,8 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             out.say(format!("env {env_name}: not running"));
             continue;
         }
-        let Some(st) = crate::state::EnvState::load(&ctx.paths, &env_name)? else {
-            continue;
-        };
-        let gw = names::addrs(st.octet).gateway;
-        let probe_addr = probe.is_ok().then(|| format!("{gw}:{probe_port}"));
         let tested = crate::progress::wait(&format!("testing `{env_name}`'s isolation"), || {
-            env::selftest(ctx, &env_name, probe_addr.as_deref())
+            env::selftest(ctx, &env_name)
         });
         match tested {
             Ok(r) => {
@@ -1338,9 +1341,6 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 out.say(format!("env {env_name}: self-test failed to run: {e:#}"));
             }
         }
-    }
-    if probe.is_ok() {
-        let _ = ctx.rt.run(["rm", "-f", &probe_name]);
     }
     Ok(ok)
 }
@@ -1640,6 +1640,7 @@ mod tests {
             version_ok: version >= min,
             reachable,
             detail: String::new(),
+            sysbox: name == "docker",
         }
     }
 
@@ -1702,15 +1703,33 @@ mod tests {
     }
 
     #[test]
-    fn the_docker_note_names_the_kernel_and_the_way_to_gvisor() {
-        let linux = docker_note("linux");
+    fn the_docker_note_names_the_kernel_or_that_plain_docker_goes() {
+        let linux = docker_note("linux", true);
         assert!(
-            linux.starts_with(
-                "Docker: dev containers are plain containers on this machine's kernel,"
-            )
+            linux.contains("under Sysbox on this machine's kernel,"),
+            "{linux}"
         );
-        assert!(linux.ends_with("an env sets `oci_runtime = \"runsc\"` under `[resources]`."));
-        assert!(docker_note("macos").contains("on the kernel of Docker's VM,"));
+        assert!(docker_note("macos", true).contains("on the kernel of Docker's VM,"));
+        let plain = docker_note("linux", false);
+        assert!(plain.contains("`umpio setup --runtime podman`"), "{plain}");
+        assert!(plain.contains("docs/guides/moving-envs.md"), "{plain}");
+    }
+
+    #[test]
+    fn docker_without_sysbox_is_offered_only_to_a_machine_already_on_it() {
+        let mut docker = info("docker", (29, 1, 0), true);
+        docker.sysbox = false;
+        let d = det("linux", vec![info("podman", (6, 1, 0), true), docker]);
+        let offered = |current| {
+            runtime_options(&d, None, current)
+                .into_iter()
+                .find(|o| o.runtime == RuntimeChoice::Docker)
+                .unwrap()
+        };
+        let new = offered(Some(Flavor::Podman));
+        assert!(!new.ready, "{new:?}");
+        assert_eq!(new.status, "29.1.0, without Sysbox");
+        assert!(offered(Some(Flavor::Docker)).ready);
     }
 
     #[test]
@@ -1742,9 +1761,9 @@ mod tests {
              podman 5.2.0 or later: not installed\n  \
              containers on this machine's kernel, under gVisor where runsc is installed\n  \
              https://podman.io/docs/installation\n\
-             Docker Engine 28.0.0 or later: not installed\n  \
-             containers on this machine's kernel; gVisor only where registered with Docker\n  \
-             https://docs.docker.com/engine/install/\n\n\
+             Docker Engine 28.0.0 or later with Sysbox: not installed\n  \
+             containers on this machine's kernel, each in a user namespace of Sysbox's\n  \
+             https://github.com/nestybox/sysbox#installation\n\n\
              install one, then run `umpio setup` again"
         );
 
@@ -1783,12 +1802,14 @@ mod tests {
         assert!(options.iter().all(|o| !o.ready));
         let text = listing(&options, None);
         assert!(text.contains("podman 5.2.0 or later: 4.9.3 found"));
-        assert!(text.contains("Docker Engine 28.0.0 or later: 29.1.0, the engine is not running"));
+        assert!(text.contains(
+            "Docker Engine 28.0.0 or later with Sysbox: 29.1.0, the engine is not running"
+        ));
         let err = decide(Some(RuntimeChoice::Docker), false, &options).unwrap_err();
         assert_eq!(
             err.to_string(),
             "Docker is not ready (29.1.0, the engine is not running); umpio runs on 28.0.0 or \
-             later: https://docs.docker.com/engine/install/"
+             later: https://github.com/nestybox/sysbox#installation"
         );
     }
 

@@ -996,6 +996,36 @@ impl Runtime {
         state_label(&out)
     }
 
+    /// [`Runtime::container_state_label`] of two labels, from one call.
+    pub fn container_state_labels(
+        &self,
+        name: &str,
+        [a, b]: [&str; 2],
+    ) -> Option<(String, [String; 2])> {
+        if self.flavor == Flavor::Apple {
+            let out = self.run(["inspect", name]).ok()?;
+            let (state, x) = apple_inspect(&out, a)?;
+            let (_, y) = apple_inspect(&out, b)?;
+            return Some((state, [x, y]));
+        }
+        let out = self
+            .run([
+                "container",
+                "inspect",
+                "--format",
+                &format!(
+                    "{{{{.State.Status}}}}\t{{{{index .Config.Labels \"{a}\"}}}}\t\
+                     {{{{index .Config.Labels \"{b}\"}}}}"
+                ),
+                name,
+            ])
+            .ok()?;
+        let (state, rest) = state_label(&out)?;
+        let (x, y) = rest.split_once('\t')?;
+        let none = |v: &str| if v == "<no value>" { "" } else { v }.to_string();
+        Some((state, [none(x), none(y)]))
+    }
+
     /// Each of `names` that is there: its state and when it last started (empty where the
     /// runtime doesn't say), from one call; none when the runtime doesn't answer. A container
     /// started again has another start.
@@ -1105,6 +1135,24 @@ impl Runtime {
             .is_ok_and(|r| r.trim() == "sysbox-runc");
         SYSBOX.lock().unwrap().insert(self.bin.clone(), sysbox);
         sysbox
+    }
+
+    /// The arguments Docker passes the runtime it registered as `name` (daemon.json's
+    /// `runtimeArgs`); `None` off Docker or for a runtime Docker doesn't know.
+    pub fn runtime_args(&self, name: &str) -> Option<Vec<String>> {
+        if self.flavor != Flavor::Docker {
+            return None;
+        }
+        let out = self.run(["info", "--format", "{{json .Runtimes}}"]).ok()?;
+        let runtimes: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+        let args = runtimes.get(name)?.get("runtimeArgs");
+        Some(
+            args.and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(String::from))
+                .collect(),
+        )
     }
 
     /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
@@ -1239,57 +1287,6 @@ impl Runtime {
             }
         }
         Ok(out)
-    }
-
-    /// A network with no route out. `route_via` installs a default route to that address in
-    /// every container on the network (podman); Docker gets it from a helper later. Apple's is
-    /// host-only, its gateway the subnet's first address.
-    pub fn create_internal_network(
-        &self,
-        name: &str,
-        subnet: &str,
-        gateway: &str,
-        route_via: Option<&str>,
-        labels: &[(String, String)],
-    ) -> Result<()> {
-        if self.network_exists(name) {
-            return Ok(());
-        }
-        let mut args: Vec<String> = vec![
-            "network".into(),
-            "create".into(),
-            "--internal".into(),
-            "--subnet".into(),
-            subnet.into(),
-        ];
-        if self.flavor != Flavor::Apple {
-            args.extend(["--gateway".into(), gateway.into()]);
-        }
-        match self.flavor {
-            Flavor::Apple => {}
-            Flavor::Podman => {
-                args.push("--disable-dns".into());
-                if let Some(r) = route_via {
-                    args.push("--route".into());
-                    args.push(format!("0.0.0.0/0,{r}"));
-                }
-            }
-            Flavor::Docker => {
-                for o in [
-                    "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-                    "com.docker.network.bridge.gateway_mode_ipv6=isolated",
-                ] {
-                    args.push("-o".into());
-                    args.push(o.into());
-                }
-            }
-        }
-        for (k, v) in self.kept(labels) {
-            args.push("--label".into());
-            args.push(format!("{k}={v}"));
-        }
-        args.push(name.into());
-        self.run(args).map(|_| ())
     }
 
     pub fn create_bridge_network(
@@ -1584,7 +1581,12 @@ impl Runtime {
 
     /// [`Runtime::stop`] of a container just seen running.
     pub fn stop_running(&self, name: &str) -> Result<bool> {
-        if let Err(e) = self.run(["stop", "-t", "5", name])
+        self.stop_running_within(name, 5)
+    }
+
+    /// [`Runtime::stop_running`], killing what still runs after `secs` seconds.
+    pub fn stop_running_within(&self, name: &str, secs: u32) -> Result<bool> {
+        if let Err(e) = self.run(["stop", "-t", &secs.to_string(), name])
             && self.is_running(name)
         {
             return Err(e);
@@ -2047,12 +2049,42 @@ pub fn calls(dir: &std::path::Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// Whether command line `args` sets flag `name` to one of `values`, as Go's flags take it:
+/// `--name=value` or `--name value`, with one dash or two.
+pub fn has_flag(args: &[String], name: &str, values: &[&str]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let Some(a) = a.strip_prefix('-') else {
+            return false;
+        };
+        let a = a.strip_prefix('-').unwrap_or(a);
+        match a.split_once('=') {
+            Some((n, v)) => n == name && values.contains(&v),
+            None => {
+                a == name
+                    && args
+                        .get(i + 1)
+                        .is_some_and(|v| values.contains(&v.as_str()))
+            }
+        }
+    })
+}
+
 /// Docker in `dir` whose default runtime is `runtime`, as `info` answers.
 #[cfg(all(test, unix))]
 pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
+    fake_docker_with(dir, runtime, "{}")
+}
+
+/// [`fake_docker`] whose `docker info` lists `runtimes` (JSON, without single quotes) as its
+/// registered runtimes.
+#[cfg(all(test, unix))]
+pub fn fake_docker_with(dir: &std::path::Path, runtime: &str, runtimes: &str) -> Runtime {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join(runtime);
-    let script = format!("#!/bin/sh\n[ \"$1\" = info ] && echo {runtime}\nexit 0\n");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = info ] && case \"$3\" in\n  *Runtimes*) echo '{runtimes}' ;;\n  \
+         *) echo {runtime} ;;\nesac\nexit 0\n"
+    );
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     Runtime {
@@ -2066,6 +2098,23 @@ pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_is_read_in_each_form_runsc_takes() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let open = ["open", "all"];
+        assert!(has_flag(&args(&["--host-uds=open"]), "host-uds", &open));
+        assert!(has_flag(&args(&["-host-uds=all"]), "host-uds", &open));
+        assert!(has_flag(
+            &args(&["--debug", "--host-uds", "open"]),
+            "host-uds",
+            &open
+        ));
+        assert!(!has_flag(&args(&["--host-uds=none"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["--host-uds"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["host-uds=open"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["--host-udsx=open"]), "host-uds", &open));
+    }
 
     #[test]
     fn starts_are_read_by_name_from_each_runtimes_listing() {

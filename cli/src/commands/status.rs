@@ -297,7 +297,9 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
     j.insert("dev".into(), dev.clone().into());
     j.insert("gate".into(), gate.clone().into());
     j.insert("isolation".into(), rows[3].1.clone().into());
-    sudo_row(&e, &mut rows, &mut j);
+    let made = env::made_with(&ctx.rt, name);
+    sudo_row(&e, made, &mut rows, &mut j);
+    docker_row(&e, made, &mut rows, &mut j);
     baseline_row(&baseline, &mut rows, &mut j)?;
     j.insert(
         "idle_stop".into(),
@@ -360,13 +362,14 @@ pub fn status(name: &str, shape: StatusAs, size: bool) -> Result<ExitCode> {
 /// Whether its user may become root, and whether the dev container was made otherwise.
 fn sudo_row(
     e: &Env,
+    made: Option<(bool, bool)>,
     rows: &mut Vec<(&str, String)>,
     j: &mut serde_json::Map<String, serde_json::Value>,
 ) {
     let (ctx, name) = (e.ctx, e.name);
     // What the config says, and whether the dev container was made otherwise.
     let sudo = e.layered().map_or(true, |c| c.sudo(&ctx.global));
-    let recreate = env::made_without_sudo(&ctx.rt, name) == Some(sudo);
+    let recreate = made.is_some_and(|(off, _)| off == sudo);
     let mut sudo_text = if sudo {
         "on"
     } else {
@@ -379,6 +382,33 @@ fn sudo_row(
     rows.insert(4, ("sudo", sudo_text));
     j.insert("sudo".into(), sudo.into());
     j.insert("sudo_needs_recreate".into(), recreate.into());
+}
+
+/// Whether the env runs Docker inside, and whether the dev container was made otherwise; a
+/// row only when it does or will.
+fn docker_row(
+    e: &Env,
+    made: Option<(bool, bool)>,
+    rows: &mut Vec<(&str, String)>,
+    j: &mut serde_json::Map<String, serde_json::Value>,
+) {
+    let (ctx, name) = (e.ctx, e.name);
+    let docker = e.layered().is_ok_and(|c| c.docker(&ctx.global));
+    let recreate = made.is_some_and(|(_, on)| on != docker);
+    let mut text = if docker {
+        "on, its daemon started at the first `docker` command"
+    } else {
+        "off"
+    }
+    .to_string();
+    if recreate {
+        text.push_str(&format!(" after `umpio up -e {name} --recreate`"));
+    }
+    if docker || recreate {
+        rows.insert(5, ("docker", text));
+    }
+    j.insert("docker".into(), docker.into());
+    j.insert("docker_needs_recreate".into(), recreate.into());
 }
 
 /// The organization baseline this machine has, if any.

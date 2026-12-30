@@ -76,6 +76,10 @@ pub struct InitOpts {
     /// approve (`umpio sudo on` turns it back on). Not on Apple's `container` yet.
     #[arg(long)]
     pub no_sudo: bool,
+    /// A Docker daemon inside the env, for compose and Testcontainers, with images from
+    /// Docker Hub (`umpio docker off` turns it off).
+    #[arg(long, conflicts_with = "no_sudo")]
+    pub docker: bool,
     /// Let the env reach any HTTP(S) host for an hour to see what it needs; `umpio egress
     /// keep` keeps that, `umpio egress close` ends it sooner.
     #[arg(long, conflicts_with = "open_for")]
@@ -408,13 +412,16 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
             .filter_map(|(n, r)| Some((n.clone(), r.dir.as_ref()?.into()))),
     );
     let found = detect::detect_roots(&roots);
-    let presets = if o.presets.is_empty() {
+    let mut presets = if o.presets.is_empty() {
         let mut p: Vec<String> = DEFAULT_PRESETS.iter().map(|s| s.to_string()).collect();
         config::extend_unique(&mut p, found.presets.iter().map(|(n, _)| n.clone()));
         p
     } else {
         o.presets.clone()
     };
+    if o.docker {
+        config::extend_unique(&mut presets, [crate::commands::DOCKER_PRESET.to_string()]);
+    }
     let mut tools = std::collections::BTreeMap::new();
     for t in &o.tools {
         let (k, v) = t
@@ -444,6 +451,7 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
         ports: o.ports.clone(),
         isolation: o.isolation,
         sudo: o.no_sudo.then_some(false),
+        docker: o.docker.then_some(true),
         baseline: baseline.clone(),
         ..Default::default()
     };
@@ -451,6 +459,11 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     let flavor = crate::setup::configured(&global).unwrap_or(crate::runtime::Flavor::Podman);
     if o.no_sudo && flavor == crate::runtime::Flavor::Apple {
         bail!("{}", crate::env::SUDO_OFF_ON_APPLE);
+    }
+    if o.docker
+        && let Some(why) = baseline.refuses_docker()
+    {
+        bail!("{why}: leave out `--docker`");
     }
     if let Some(i) = o.isolation
         && let Some(why) = baseline.refuses_isolation(flavor, i)
@@ -489,6 +502,29 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     };
     check(&p)?;
     Ok(p)
+}
+
+/// `--docker` can run in the proposed env, before its file is written: not with sudo off
+/// (config.toml's or its umpio.toml's), and not where `env::docker_refused` says.
+fn docker_runs(ctx: &Ctx, p: &Proposal) -> Result<()> {
+    if p.sudo_off {
+        bail!(
+            "env `{}` would have sudo off, and Docker's socket is root in the env: leave out \
+             `--docker`",
+            p.name
+        );
+    }
+    let mut effective = p.cfg.clone();
+    if let Some((_, pc)) = &p.project {
+        project::layer(&mut effective, pc);
+    }
+    match env::docker_refused(ctx, &p.name, &effective) {
+        Some(why) => bail!(
+            "env `{}` can't have Docker on: {why}, or leave out `--docker`",
+            p.name
+        ),
+        None => Ok(()),
+    }
 }
 
 /// The proposed config compiles, with the folder's umpio.toml layered in.
@@ -656,6 +692,9 @@ fn print_proposal(p: &Proposal, specs: &[String], asks: bool) {
     );
     if p.sudo_off {
         row!("  sudo       off: no root for the env's user");
+    }
+    if p.cfg.docker == Some(true) {
+        row!("  docker     a daemon inside, started at the first `docker` command");
     }
     let presets: Vec<String> = p
         .cfg
@@ -970,6 +1009,9 @@ pub fn init(mut o: InitOpts) -> Result<ExitCode> {
         check(&p)?;
         println!();
     }
+    if p.cfg.docker == Some(true) {
+        docker_runs(&ctx, &p)?;
+    }
     print_proposal(&p, &o.credentials, interactive);
     // This command line with `--yes`: what creates it without the question.
     let scripted = || {
@@ -1040,8 +1082,13 @@ pub fn init(mut o: InitOpts) -> Result<ExitCode> {
     // The umpio.toml accepted by now: the folder's, or the clone's if `up` asked about it.
     if let Some((_, pc)) = project::accepted(&ctx, &name) {
         let cfg = crate::env::own(&ctx, &name)?;
-        let missing =
-            crate::needs::snippets(&name, &pc.needs, &cfg, &crate::repos::declined(&ctx, &name));
+        let missing = crate::needs::snippets(
+            &name,
+            &pc.needs,
+            &cfg,
+            &ctx.global,
+            &crate::repos::declined(&ctx, &name),
+        );
         if crate::prompt::interactive() {
             if !missing.is_empty() {
                 out!(
@@ -1085,6 +1132,9 @@ fn redetect(ctx: &Ctx, name: &str, dir: Option<&Path>, o: &InitOpts) -> Result<E
     }
     if o.no_sudo && env::layered(ctx, name)?.sudo(&ctx.global) {
         let _ = crate::commands::sudo(name, false)?;
+    }
+    if o.docker && !env::layered(ctx, name)?.docker(&ctx.global) {
+        crate::commands::turn_docker(ctx, name, true)?;
     }
     if let Some(w) = o.open_window() {
         let until = crate::egress::until(crate::egress::parse_window(w).context("--open-for")?);

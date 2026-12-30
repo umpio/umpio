@@ -1,0 +1,11 @@
+description = "GitHub's container registry, ghcr.io (read-only), for a Docker env's daemon"
+
+[[rule]]
+host = "ghcr.io"
+paths = ["/v2/**", "/token"]
+note = "images' manifests and layers, and the token a pull asks for"
+
+[[redirect]]
+host = "ghcr.io"
+paths = ["/v2/**"]
+to = ["pkg-containers.githubusercontent.com"]

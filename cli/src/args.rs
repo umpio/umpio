@@ -413,6 +413,20 @@ pub(super) enum Cmd {
         #[arg(value_name = "on|off")]
         state: OnOff,
     },
+    /// Turn a Docker daemon inside the env on or off, for compose and Testcontainers.
+    ///
+    /// The daemon starts at the first `docker` command and stays inside the env's isolation,
+    /// behind its gate. `on` adds the `docker-hub` preset. Images and named volumes stay in
+    /// the env's `docker` volume. The dev container takes it when made anew (`umpio up
+    /// --recreate`).
+    Docker {
+        #[command(flatten)]
+        e: EnvArg,
+        /// `on`: the env's root runs Docker, with every capability inside its isolation (sudo
+        /// stays on). `off`: no daemon.
+        #[arg(value_name = "on|off")]
+        state: OnOff,
+    },
     /// Copy changed files from the env back to its folder, reviewed first.
     ///
     /// Its repos copied in from folders go back to theirs too.

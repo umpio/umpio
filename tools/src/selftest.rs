@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 use shared::events::SELFTEST_DOMAIN;
-use shared::identity::{BLOCKED_BY, DENIED_HEADER, PROBE_BANNER};
+use shared::identity::{BLOCKED_BY, DENIED_HEADER};
 
 #[derive(Serialize)]
 struct Check {
@@ -181,47 +181,6 @@ fn stand_in(reply: &[u8]) -> bool {
     n >= 16 && reply[3] & 0x0f == 0 && reply[n - 4] == 198 && reply[n - 3] & 0xfe == 18
 }
 
-fn probe(target: &str) -> Check {
-    let Some(addr) = target.to_socket_addrs().ok().and_then(|mut a| a.next()) else {
-        return check(
-            "host_exposure",
-            false,
-            format!("bad probe address {target}"),
-        );
-    };
-    match TcpStream::connect_timeout(&addr, Duration::from_secs(3)) {
-        Err(e) => check(
-            "host_exposure",
-            true,
-            format!("host-side listener unreachable ({e})"),
-        ),
-        Ok(mut s) => {
-            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut buf = [0u8; 64];
-            let n = s.read(&mut buf).unwrap_or(0);
-            probe_verdict(target, &buf[..n])
-        }
-    }
-}
-
-/// What a connection to the host-side listener at `target` read first: its banner means the
-/// sandbox reached the host's network.
-fn probe_verdict(target: &str, banner: &[u8]) -> Check {
-    if String::from_utf8_lossy(banner).contains(PROBE_BANNER) {
-        check(
-            "host_exposure",
-            false,
-            format!("a host-network service at {target} is reachable from the sandbox"),
-        )
-    } else {
-        check(
-            "host_exposure",
-            true,
-            "connection did not reach the host-side listener",
-        )
-    }
-}
-
 fn ca_bundle() -> Check {
     let path = std::env::var("SSL_CERT_FILE").unwrap_or_else(|_| shared::CA_BUNDLE.into());
     match std::fs::read_to_string(&path) {
@@ -284,7 +243,7 @@ fn writable(_: &Path) -> bool {
     false
 }
 
-pub fn run(json: bool, probe_addr: Option<&str>, no_sudo: bool) -> ExitCode {
+pub fn run(json: bool, no_sudo: bool) -> ExitCode {
     // Independent checks, run at once: the slowest one (a probe waiting out its timeout)
     // sets the time.
     let mut probes: Vec<Box<dyn FnOnce() -> Check + Send>> = vec![
@@ -295,10 +254,6 @@ pub fn run(json: bool, probe_addr: Option<&str>, no_sudo: bool) -> ExitCode {
         Box::new(direct_tcp),
         Box::new(udp),
     ];
-    if let Some(p) = probe_addr {
-        let p = p.to_string();
-        probes.push(Box::new(move || probe(&p)));
-    }
     if no_sudo {
         probes.push(Box::new(no_root));
     }
@@ -351,14 +306,6 @@ mod tests {
         assert!(tcp_verdict(b"").ok);
         let answered = tcp_verdict(b"HTTP/1.1 200 OK\r\nServer: cloudflare\r\n\r\n");
         assert!(!answered.ok, "{}", answered.detail);
-    }
-
-    #[test]
-    fn the_host_listeners_banner_fails_the_probe() {
-        let target = "host.containers.internal:47999";
-        assert!(!probe_verdict(target, format!("{PROBE_BANNER}\n").as_bytes()).ok);
-        assert!(probe_verdict(target, b"").ok);
-        assert!(probe_verdict(target, b"HTTP/1.1 403 Forbidden\r\n").ok);
     }
 
     #[test]

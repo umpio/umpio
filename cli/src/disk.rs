@@ -34,12 +34,13 @@ pub const LOW_FREE: u64 = 10_000_000_000;
 const LABEL_BUILD: &str = shared::label!("build");
 
 /// An env's volumes, and what each holds.
-const VOLUMES: [(&str, &str); 5] = [
+const VOLUMES: [(&str, &str); 6] = [
     ("work", "workspace"),
     ("home", "home"),
     ("tools", "tools"),
     ("gate", "gate"),
     ("shares", "shares"),
+    ("docker", "docker"),
 ];
 
 /// Used and free bytes of the disk that holds the runtime's images, containers and volumes.
@@ -943,7 +944,7 @@ fn select(
 /// whether local builds are among them.
 fn own_repos(runs_local: bool) -> (BTreeSet<String>, bool) {
     let repos = |image: &dyn Fn(&str) -> String| -> BTreeSet<String> {
-        release::COMPONENTS
+        release::ALL
             .iter()
             .map(|c| repo_of(&image(c)).to_string())
             .collect()
@@ -960,14 +961,14 @@ fn own_repos(runs_local: bool) -> (BTreeSet<String>, bool) {
 /// The images that run now: this instance's, each env's own, and the local builds either
 /// instance in this VM runs.
 fn current_refs(ctx: &Ctx) -> BTreeSet<String> {
-    let mut refs: BTreeSet<String> = release::COMPONENTS.iter().map(|c| ctx.image(c)).collect();
+    let mut refs: BTreeSet<String> = release::ALL.iter().map(|c| ctx.image(c)).collect();
     for e in config::list_envs(&ctx.paths).unwrap_or_default() {
         if let Ok(cfg) = env::layered(ctx, &e) {
             refs.insert(env::env_image(ctx, &cfg));
         }
     }
     for tag in local_tags() {
-        refs.extend(release::COMPONENTS.iter().map(|c| names::image(c, &tag)));
+        refs.extend(release::ALL.iter().map(|c| names::image(c, &tag)));
     }
     refs
 }
@@ -1676,6 +1677,15 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
     }
 
     #[test]
+    fn a_docker_envs_images_are_its_own() {
+        let s = Sizes {
+            volumes: [(names::volume("web", "docker"), 4_000_000_000)].into(),
+            containers: HashMap::new(),
+        };
+        assert_eq!(s.env("web").describe(), "4.0 GB (docker 4.0 GB)");
+    }
+
+    #[test]
     fn docker_df_gives_sizes_too() {
         let s = parse_df(DOCKER_DF);
         assert_eq!(s.volumes["umpio-web-home"], 3_500_000_000);
@@ -2129,7 +2139,7 @@ CACHE ID   CACHE TYPE   SIZE      CREATED   LAST USED   USAGE     SHARED
     #[test]
     fn own_repos_follow_the_instance_and_its_local_builds() {
         let (own, local) = own_repos(false);
-        for c in release::COMPONENTS {
+        for c in release::ALL {
             assert!(own.contains(repo_of(&release::image(None, c))));
         }
         // A source build (as tests are) runs local builds anyway.

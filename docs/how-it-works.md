@@ -62,6 +62,13 @@ days before its two years end. The gate takes `host.docker.internal`, the sandbo
 your machine, from the runtime (podman's and Docker's hosts files, Apple's gateway) and never
 from DNS.
 
+The dev container has no network card on any runtime. Its one interface is a tun device, whose
+packets go over a unix socket to the gate's own tun device. With podman and Docker, the gate's
+socket is in the env's `link` volume, which the dev container mounts read-only. The gate is
+169.254.1.1 and the dev container is 169.254.1.2, and the gate takes from the link only IPv4
+packets from that address. A dev container made by an older umpio stays on the env's own
+network until `umpio up --recreate`.
+
 Behind a company proxy, the gate and the vault dial through it, with a tunnel (`CONNECT`) for
 HTTPS and other TCP and the absolute form for plain HTTP. Your machine, private addresses and
 what `no_proxy` names go direct ([company proxy](configuration.md#company-proxy)).
@@ -101,12 +108,16 @@ the UI's ports, 47878 and 47879. `auto_forward = false` turns forwarding off.
 
 ## Platforms
 
-| host                                  | runtimes                                 | boundary                                                                                                 |
-| ------------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| macOS                                 | podman, Docker Desktop, OrbStack, Colima | podman: umpio's VM (no folders of yours), gVisor. Docker: its VM (shares your folders), plain containers |
-| macOS 26 (Apple silicon)              | Apple's `container`                      | a VM per container ([below](#apples-container))                                                          |
-| Windows (not yet verified end to end) | podman (Hyper-V or WSL2), Docker Desktop | as on macOS; WSL2's kernel is your other WSL distros', so prefer Hyper-V                                 |
-| Linux                                 | rootless podman, Docker                  | no VM. podman: gVisor once `runsc` is installed. Docker: plain, or `oci_runtime = "runsc"`               |
+| host                                  | runtimes                                 | boundary                                                                                                            |
+| ------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| macOS                                 | podman, Docker Desktop, OrbStack, Colima | podman: umpio's VM (no folders of yours), gVisor. Docker: its VM (shares your folders), plain containers until 0.10 |
+| macOS 26 (Apple silicon)              | Apple's `container`                      | a VM per container ([below](#apples-container))                                                                     |
+| Windows (not yet verified end to end) | podman (Hyper-V or WSL2), Docker Desktop | as on macOS; WSL2's kernel is your other WSL distros', so prefer Hyper-V                                            |
+| Linux                                 | rootless podman, Docker                  | no VM. podman: gVisor once `runsc` is installed. Docker: Sysbox, or plain until 0.10                                |
+
+Docker runs envs under [Sysbox](https://github.com/nestybox/sysbox), which gives each container
+a user namespace of its own. Envs still run on a Docker without it until 0.10
+([Docker without Sysbox](guides/docker.md#docker-without-sysbox)).
 
 With podman, dev containers run on [gVisor](https://gvisor.dev), a user-space kernel, which
 costs time wherever a tool touches many files. These are the times for a Rust + Vite monorepo
@@ -130,10 +141,9 @@ runs, and `umpio up` asks first.
 ### Apple's `container`
 
 On Apple's `container`, every container is a VM of its own, so `isolation` has nothing to
-choose. The dev VM has no network card, because Apple's host-only networks reach every service
-on the Mac. Its one interface is a tun device, and the watcher carries that device's packets
-over published sockets to the gate. The gate is 169.254.1.1 and the dev container is
-169.254.1.2. Without the watcher, the env is cut off.
+choose. Two VMs can't share a socket, so the watcher joins the dev VM's published tun socket to
+the gate's. Without the watcher, the env is cut off. The dev VM gets none of Apple's networks
+either, because Apple's host-only networks reach every service on the Mac.
 
 The gate is alone on the env's NAT network, which is in 10.212.0.0/16 (the vault's network is
 10.212.0.0/24). The gate reaches the vault through a socket that the watcher joins to the
@@ -145,7 +155,8 @@ gate's and the vault's connections to a company proxy on a private address.
 
 - Apart from HTTP(S), only traffic under tunnel rules and git over SSH leaves an env, so run
   databases inside the env. Open egress covers HTTP(S) only.
-- Docker-in-Docker isn't available.
+- Docker inside an env ([guide](guides/docker.md)) runs images for the env's architecture only,
+  and its images fill the disk that the envs share.
 - An install has at most 127 envs, stopped ones included, because each env takes a subnet and
   an ID range.
 - umpio's podman VM has a disk of up to 100 GB that grows but doesn't shrink, and a full disk

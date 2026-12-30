@@ -578,6 +578,19 @@ impl EnvFile {
         self.save()
     }
 
+    /// `docker`: written as given, or removed with `None`.
+    pub fn set_docker(&mut self, docker: Option<bool>) -> Result<()> {
+        match docker {
+            Some(on) => {
+                self.doc.insert("docker", toml_edit::value(on));
+            }
+            None => {
+                self.doc.remove("docker");
+            }
+        }
+        self.save()
+    }
+
     /// `[egress]`: open until `until`, or closed with `None` (`open = true` goes too). The
     /// table goes when nothing is left in it.
     pub fn set_open(&mut self, until: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {

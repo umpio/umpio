@@ -11,7 +11,12 @@ use serde::Deserialize;
 
 use crate::names;
 
+/// The images every env runs, which `umpio setup` pulls.
 pub const COMPONENTS: [&str; 4] = ["gate", "vault", "tools", "base"];
+/// Docker for envs with `docker = true`, pulled by the first such env's `up`.
+pub const DOCKER: &str = "docker";
+/// Every image a release pins.
+pub const ALL: [&str; 5] = ["gate", "vault", "tools", "base", DOCKER];
 
 #[derive(Deserialize)]
 struct Pins {
@@ -22,7 +27,7 @@ struct Pins {
 fn parse(json: &str) -> Option<BTreeMap<String, String>> {
     let pins: Pins = serde_json::from_str(json).ok()?;
     // Only digest references: a tag could be moved after the release.
-    let ok = COMPONENTS
+    let ok = ALL
         .iter()
         .all(|c| pins.images.get(*c).is_some_and(|r| r.contains("@sha256:")));
     ok.then_some(pins.images)
@@ -65,12 +70,14 @@ mod tests {
     fn release_pins_must_be_digests_for_every_component() {
         let full = r#"{"version":"0.1.0","images":{
             "gate":"ghcr.io/umpio/umpio-gate@sha256:aa","vault":"ghcr.io/umpio/umpio-vault@sha256:bb",
-            "tools":"ghcr.io/umpio/umpio-tools@sha256:cc","base":"ghcr.io/umpio/umpio-base@sha256:dd"}}"#;
+            "tools":"ghcr.io/umpio/umpio-tools@sha256:cc","base":"ghcr.io/umpio/umpio-base@sha256:dd",
+            "docker":"ghcr.io/umpio/umpio-docker@sha256:ee"}}"#;
         assert_eq!(
             parse(full).unwrap()["gate"],
             "ghcr.io/umpio/umpio-gate@sha256:aa"
         );
         assert!(parse(&full.replace("@sha256:aa", ":0.1.0")).is_none());
+        assert!(parse(&full.replace("\"docker\"", "\"other\"")).is_none());
         assert!(parse(r#"{"images":{"gate":"x@sha256:aa"}}"#).is_none());
     }
 }

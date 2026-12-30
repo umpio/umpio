@@ -85,8 +85,9 @@ pub fn install_redirects(cfg: &Config) -> Result<()> {
     Ok(())
 }
 
-/// The gate's end of the tun link: tun0 up with the gate's address, and the socket the host
-/// joins to the dev's bound. Served by `shared::tun::serve`.
+/// The gate's end of the tun link: tun0 up with the gate's address, and its socket bound for
+/// the dev's end (or on Apple the host, which joins it to the dev's). Served by
+/// `shared::tun::serve`.
 pub fn tun_link(socket: &Path) -> Result<(std::fs::File, std::os::unix::net::UnixListener)> {
     use shared::tun;
     // The sandbox writes whole packets into this link: the gate must never route them on.
@@ -118,7 +119,15 @@ pub fn tun_link(socket: &Path) -> Result<(std::fs::File, std::os::unix::net::Uni
             );
         }
     }
-    let listener = tun::listen(socket).with_context(|| format!("bind {}", socket.display()))?;
+    // The dev's root is another user of the machine's (the env's own ID range), and only the
+    // env's dev container mounts this folder, read-only.
+    let listener =
+        tun::listen(socket, 0o666).with_context(|| format!("bind {}", socket.display()))?;
+    if let Some(dir) = socket.parent() {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("open {} to the dev container", dir.display()))?;
+    }
     Ok((dev, listener))
 }
 

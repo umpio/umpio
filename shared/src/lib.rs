@@ -41,6 +41,13 @@ pub const TRANSPARENT_PORT: u16 = 15001;
 pub const VAULT_SOCKET: &str = crate::dir!(run, "vault/vault.sock");
 /// Hostname the sandbox uses for the gate.
 pub const GATE_HOST: &str = "gate";
+/// The gate's end of every env's tun link (`tun`), the dev container's only one.
+pub const LINK_GATE: std::net::Ipv4Addr = std::net::Ipv4Addr::new(169, 254, 1, 1);
+/// The dev container's end of its tun link.
+pub const LINK_DEV: std::net::Ipv4Addr = std::net::Ipv4Addr::new(169, 254, 1, 2);
+/// Where the gate listens for the dev's end of the tun link on podman and Docker, in the env's
+/// `link` volume, which the dev container mounts read-only.
+pub const LINK_SOCKET: &str = crate::dir!(link, "net.sock");
 /// Where the sandbox helper is in a dev container (the read-only tools volume).
 pub const SANDBOX: &str = crate::dir!(opt, "bin/sandbox");
 /// The dev container's CA bundle: the public roots and the gate's CA.
@@ -73,11 +80,20 @@ pub const CA_VARS: [&str; 9] = [
     "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH",
 ];
 
-/// Whether the CLI sets variable `name` in every dev container itself (its proxy, CA bundle and
+/// The networks a Docker env's daemon makes (`default-address-pools`), outside the env and
+/// vault subnets; in its `NO_PROXY`, and masqueraded behind the env's address on gVisor.
+pub const DOCKER_POOL: &str = "172.16.0.0/12";
+/// Where Testcontainers looks for the Docker host: `localhost` in a Docker env, whose daemon
+/// shares the env's network. Without it, under Sysbox it takes the bridge's gateway and its
+/// HTTP waits go to the gate.
+pub const TESTCONTAINERS_HOST: &str = "TESTCONTAINERS_HOST_OVERRIDE";
+
+/// Whether the CLI sets variable `name` in a dev container itself (its proxy, CA bundle and
 /// `UMPIO_` names), so a value of the env's own would break it.
 pub fn umpio_sets(name: &str) -> bool {
     name.starts_with(identity::ENV_PREFIX)
         || name == "NODE_USE_ENV_PROXY"
+        || name == TESTCONTAINERS_HOST
         || PROXY_VARS
             .iter()
             .chain(&NO_PROXY_VARS)

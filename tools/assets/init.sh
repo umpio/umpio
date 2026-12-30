@@ -20,20 +20,25 @@ pw() { awk -F: -v u="$USER_UID" -v f="$1" '$3==u{print $f; exit}' /etc/passwd 2>
 
 mkdir -p /etc/umpio
 
-# --- tun link: an env without a network card reaches the gate over a socket the host joins --
-if [ "${UMPIO_NET:-}" = tun ]; then
-  UMPIO_GATE_IP="${UMPIO_GATE_IP:-169.254.1.1}"
-  NET_SOCK="${UMPIO_NET_SOCKET:-/run/umpio-net/net.sock}"
-  rm -f "$NET_SOCK"
-  mkdir -p /run/umpio
-  "$T/bin/sandbox" net --socket "$NET_SOCK" </dev/null >/run/umpio/net.log 2>&1 &
-  i=0
-  while [ ! -S "$NET_SOCK" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  if [ ! -S "$NET_SOCK" ]; then
-    log "warning: the tun link did not start; this env has no network"
-    head -c 4096 /run/umpio/net.log >&2
-  fi
-fi
+# --- tun link: the env has no network card; its only link is a tun device to the gate -----
+# `connect`: to the gate's socket in the link volume; `listen`: on one the host joins (Apple),
+# as `tun` does, which an older umpio set there.
+case "${UMPIO_NET:-}" in
+  connect | listen | tun)
+    UMPIO_GATE_IP="${UMPIO_GATE_IP:-169.254.1.1}"
+    mkdir -p /run/umpio
+    rm -f /run/umpio/net-up
+    if [ "$UMPIO_NET" = connect ]; then NET_ARGS=; else NET_ARGS=--listen; fi
+    # shellcheck disable=SC2086 # one flag or none
+    "$T/bin/sandbox" net $NET_ARGS </dev/null >/run/umpio/net.log 2>&1 &
+    i=0
+    while [ ! -f /run/umpio/net-up ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ ! -f /run/umpio/net-up ]; then
+      log "warning: the tun link did not start; this env has no network"
+      head -c 4096 /run/umpio/net.log >&2
+    fi
+    ;;
+esac
 
 # --- resolver: the gate is the only DNS server -------------------------------------------
 if [ -n "${UMPIO_GATE_IP:-}" ]; then
@@ -254,6 +259,22 @@ EOF
   su -s /bin/sh "$USER_NAME" -c "$T/bin/sandbox ssh-agent >/dev/null 2>&1 &" 2>/dev/null || true
 fi
 
+# --- Docker (`docker = true`): the daemon starts at its socket's first connection ----------
+if [ "${UMPIO_DOCKER:-}" = on ] && [ -x "$T/docker/bin/dockerd" ]; then
+  mkdir -p /usr/local/bin /usr/local/lib/docker/cli-plugins
+  ln -sf "$T/docker/bin/docker" /usr/local/bin/docker
+  for p in "$T"/docker/cli-plugins/docker-*; do
+    ln -sf "$p" /usr/local/lib/docker/cli-plugins/
+  done
+  ln -sf "$T/docker/cli-plugins/docker-compose" /usr/local/bin/docker-compose
+  rm -f /var/run/docker.sock
+  "$T/bin/sandbox" dockerd </dev/null >/dev/null 2>&1 &
+  DOCKERD=$!
+  i=0
+  while [ ! -S /var/run/docker.sock ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  [ -S /var/run/docker.sock ] || log "warning: Docker's socket did not appear; see /var/log/umpio-dockerd.log"
+fi
+
 # --- helper and agent briefing ------------------------------------------------------------
 ln -sf "$T/bin/sandbox" /usr/local/bin/sandbox 2>/dev/null || true
 mkdir -p /etc/claude-code
@@ -283,11 +304,13 @@ log "ready (user $USER_NAME, env ${UMPIO_ENV:-?})"
 # A runtime that keeps the container's output uncapped (Apple's) gets nothing more: no process
 # keeps it open, so root in the sandbox can't write to it through /proc either. Its /dev is the
 # VM's, whose consoles the runtime logs uncapped on the host: their nodes go, and the container
-# lacks MKNOD to make them again.
+# lacks MKNOD to make them again, unless it runs Docker (SECURITY.md, Availability).
 if [ "${UMPIO_OUTPUT:-}" = startup ]; then
   rm -f /dev/console /dev/kmsg /dev/hvc[0-9]* /dev/tty[0-9]* /dev/ttyS[0-9]* /dev/ttyAMA[0-9]*
   exec </dev/null >/dev/null 2>&1
 fi
 
-trap 'exit 0' TERM INT
+# A Docker env's daemon stops its containers before the env goes, so a database closes its
+# files.
+trap '[ -n "${DOCKERD:-}" ] && kill -TERM "$DOCKERD" 2>/dev/null && wait "$DOCKERD"; exit 0' TERM INT
 while :; do sleep 3600 & wait $!; done

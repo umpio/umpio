@@ -38,6 +38,24 @@ with `--no-home` is smaller, but the imported env then installs its agents and t
   as on a new VM or when the folder was mounted, since the file leaves a mounted folder's files
   out. `umpio up` then copies the folder in only after you say yes.
 
+## To another runtime
+
+An env's volumes belong to the runtime that made them, and umpio sees only the runtime
+`umpio setup` chose. So an env moves to another runtime, such as off a Docker without Sysbox,
+through a file too. Export it and remove it while the old runtime is still set up, then set up
+the new one and import:
+
+```console
+$ umpio export -e infra
+$ umpio rm -e infra
+$ umpio setup --runtime podman
+$ umpio import infra.umpio.tar
+```
+
+`umpio rm` leaves the env's secrets in the keychain, so its refs still work after the import.
+Keep the file until `umpio up -e infra` has started the imported env. A Docker env's images and
+containers stay behind and come back from their registries.
+
 ## What moves
 
 | in the file                                       | not in it                                      |

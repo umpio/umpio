@@ -18,6 +18,12 @@ pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     if !on && !env::sudo_off_enforced(&ctx.rt) {
         bail!("{}", env::SUDO_OFF_ON_APPLE);
     }
+    if !on && env::layered(&ctx, name)?.docker(&ctx.global) {
+        bail!(
+            "env `{name}` has Docker on, and Docker's socket is root in the env: \
+             `umpio docker off -e {name}` first"
+        );
+    }
     let mut f = EnvFile::load(&ctx.paths, name)?;
     let below_off = ctx.global.sudo == Some(false)
         || crate::project::accepted(&ctx, name).is_some_and(|(_, p)| p.sudo == Some(false));
@@ -48,6 +54,82 @@ pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     ));
     block!("{}", crate::prompt::summary(&title, &rows));
     Ok(ExitCode::SUCCESS)
+}
+
+/// The registry `umpio docker on` opens: Docker Hub, where compose files and Testcontainers
+/// pull from unless they name another.
+pub const DOCKER_PRESET: &str = "docker-hub";
+
+/// `umpio docker on|off`: a Docker daemon inside env `name`. `on` is refused where it can't run
+/// (`env::docker_refused`) and adds [`DOCKER_PRESET`]; either is written only over what
+/// config.toml says, and the dev container keeps what it was made with until `up --recreate`.
+/// `off` leaves the `docker` volume as it is.
+pub fn docker(name: &str, on: bool) -> Result<ExitCode> {
+    turn_docker(&Ctx::load()?, name, on)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+/// [`docker`] in `ctx`, for a command that asks first (`init --docker`, a project's need).
+pub fn turn_docker(ctx: &Ctx, name: &str, on: bool) -> Result<()> {
+    let e = Env::new(ctx, name);
+    let cfg = e.layered()?;
+    if on {
+        if let Some(why) = cfg.baseline.refuses_docker() {
+            bail!("{why}");
+        }
+        if let Some(why) = env::docker_refused(ctx, name, cfg) {
+            bail!("env `{name}` can't have Docker on: {why}");
+        }
+    }
+    let transparent = cfg.transparent != Some(false);
+    let has_preset = cfg.presets.iter().any(|p| p == DOCKER_PRESET);
+    drop(e);
+    let mut f = EnvFile::load(&ctx.paths, name)?;
+    let global = ctx.global.docker.unwrap_or(false);
+    f.set_docker((on != global).then_some(on))?;
+    let dropped = f.cfg.drops.presets.iter().any(|p| p == DOCKER_PRESET);
+    let added = on && !has_preset && !dropped;
+    if added {
+        let mut presets = f.cfg.presets.clone();
+        config::extend_unique(&mut presets, [DOCKER_PRESET.to_string()]);
+        f.set_list("presets", &presets)?;
+    }
+    let mut rows: Vec<(&str, String)> = Vec::new();
+    if on {
+        rows.push((
+            "daemon",
+            "starts at the first `docker` command in the env".into(),
+        ));
+        if added {
+            rows.push((
+                "images",
+                format!("from Docker Hub (preset `{DOCKER_PRESET}`)"),
+            ));
+        }
+        if !transparent {
+            rows.push((
+                "network",
+                "none for its containers: the env's `transparent` is off".into(),
+            ));
+        }
+    } else {
+        rows.push(("images", "kept in the env's `docker` volume".into()));
+    }
+    // A container made the other way takes it only when made anew.
+    if env::made_with_docker(&ctx.rt, name) == Some(!on) {
+        rows.push(("applies", format!("umpio up -e {name} --recreate")));
+    }
+    let (other, title) = if on {
+        ("off", format!("env `{name}` has Docker inside"))
+    } else {
+        ("on", format!("env `{name}` has no Docker inside"))
+    };
+    rows.push((
+        if on { "turn off" } else { "turn on" },
+        format!("umpio docker {other} -e {name}"),
+    ));
+    block!("{}", crate::prompt::summary(&title, &rows));
+    Ok(())
 }
 
 pub fn up(name: &str, selftest: bool, recreate: bool, quiet: bool) -> Result<ExitCode> {

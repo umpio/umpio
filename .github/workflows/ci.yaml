@@ -329,6 +329,16 @@ jobs:
           tags: localhost/umpio-tools:dev
           cache-from: type=gha,scope=tools
           cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=tools' || '' }}
+      - name: Image docker
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Containerfile
+          target: docker
+          load: true
+          tags: localhost/umpio-docker:dev
+          cache-from: type=gha,scope=docker
+          cache-to: ${{ github.ref == 'refs/heads/main' && matrix.runtime == 'docker' && 'type=gha,mode=max,scope=docker' || '' }}
       - name: Image base
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -342,7 +352,8 @@ jobs:
         if: matrix.runtime == 'podman'
         run: |
           docker save localhost/umpio-gate:dev localhost/umpio-vault:dev \
-            localhost/umpio-tools:dev localhost/umpio-base:dev | podman load
+            localhost/umpio-tools:dev localhost/umpio-base:dev localhost/umpio-docker:dev \
+            | podman load
       - name: Configure runtime
         run: |
           mkdir -p "$UMPIO_HOME/config"
@@ -384,6 +395,9 @@ jobs:
       # sudo = false: no-new-privileges on this runtime, and the CLI's root work on root's PATH.
       - name: No root with sudo off
         run: cargo test -p cli --test sudo -- --ignored --nocapture
+      # Docker inside an env, or on Docker without Sysbox the CLI's refusal.
+      - name: Docker inside
+        run: cargo test -p cli --test docker -- --ignored --nocapture
       - name: Remember the pass
         if: github.event_name == 'pull_request'
         run: mkdir -p .passed && echo ok >.passed/ok
@@ -400,8 +414,8 @@ jobs:
           $rt network inspect umpio-dev-ci-out || true
           $rt info 2>/dev/null | grep -i -E 'networkbackend|pasta|slirp|rootless' || true
 
-  # Mounted folders on Windows (windows-e2e.yaml), beside the Rust jobs rather than after
-  # them: it is the longest job.
+  # Mounted folders and Docker inside on Windows, under WSL2 and Hyper-V (windows-e2e.yaml),
+  # beside the Rust jobs rather than after them: it is the longest job.
   windows:
     name: E2E (windows)
     needs: changes

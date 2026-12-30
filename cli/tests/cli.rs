@@ -672,16 +672,69 @@ fn sudo_is_turned_off_and_on_by_its_own_command_and_status_says_so() {
     assert!(status(&h).1);
 }
 
-/// A runtime whose containers are there, stopped, a dev container's `umpio.sudo` label read from
-/// the file `sudo-label` beside it (none: made with sudo, as podman prints a label it lacks).
+#[test]
+fn docker_is_turned_on_where_it_runs_and_off_by_its_own_command() {
+    let h = Home::new();
+    h.write_env("web", ENV);
+    let refused = |h: &Home| {
+        let out = h.run(&["docker", "on", "-e", "web"]);
+        assert_eq!(out.code, 1, "{}", out.all());
+        flat(&out.stderr)
+    };
+    // Docker without Sysbox runs no daemon inside an env.
+    let said = refused(&h);
+    assert!(said.contains("only under Sysbox"), "{said}");
+    assert!(said.contains("`umpio setup --runtime podman`"), "{said}");
+    assert!(!h.read_env("web").contains("docker"));
+
+    h.stub(&STUB.replace("  ps) ;;", "  ps) ;;\n  info) echo sysbox-runc ;;"));
+    let on = h.ok(&["docker", "on", "-e", "web"]).stdout;
+    assert!(on.contains("env `web` has Docker inside"), "{on}");
+    assert!(on.contains("preset `docker-hub`"), "{on}");
+    assert!(on.contains("umpio docker off -e web"), "{on}");
+    let file = h.read_env("web");
+    assert!(file.contains("docker = true"), "{file}");
+    assert!(file.contains("\"docker-hub\""), "{file}");
+    // Nor sudo off while Docker is on.
+    let out = h.run(&["sudo", "off", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("`umpio docker off -e web` first"),
+        "{}",
+        out.all()
+    );
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
+
+    let off = h.ok(&["docker", "off", "-e", "web"]).stdout;
+    assert!(off.contains("env `web` has no Docker inside"), "{off}");
+    assert!(off.contains("umpio docker on -e web"), "{off}");
+    assert!(
+        !h.read_env("web").contains("docker ="),
+        "{}",
+        h.read_env("web")
+    );
+
+    // Its socket is root in the env: not with sudo off.
+    h.write_env("web", &format!("{ENV}sudo = false\n"));
+    let said = refused(&h);
+    assert!(said.contains("`umpio sudo on -e web`"), "{said}");
+}
+
+/// A runtime whose containers are there, stopped, a dev container's `umpio.sudo` and
+/// `umpio.docker` labels read from the files `sudo-label` and `docker-label` beside it (none:
+/// made with sudo and without Docker, as podman prints a label it lacks).
 const MADE_STUB: &str = r#"#!/bin/sh
 here=$(dirname "$0")
+sudo=$(cat "$here/sudo-label" 2>/dev/null)
+docker=$(cat "$here/docker-label" 2>/dev/null)
 case "$1" in
   --version|version) echo "Docker version 27.0.0, build stub" ;;
   container)
     [ "$2" = inspect ] || exit 0
     case "$4" in
-      *umpio.sudo*) printf 'exited\t%s\n' "$(cat "$here/sudo-label" 2>/dev/null)" ;;
+      *umpio.sudo*umpio.docker*) printf 'exited\t%s\t%s\n' "$sudo" "$docker" ;;
+      *umpio.sudo*) printf 'exited\t%s\n' "$sudo" ;;
+      *umpio.docker*) printf 'exited\t%s\n' "$docker" ;;
       *) echo exited ;;
     esac ;;
   inspect|image|volume|network)
@@ -737,6 +790,49 @@ fn a_container_made_the_other_way_is_named_for_a_recreate_in_both_directions() {
     let on = flat(&h.ok(&["sudo", "on", "-e", e]).stdout);
     assert!(on.contains(&format!("applies {recreate}")), "{on}");
     assert!(status(&h).1);
+
+    // Made with Docker inside, which the env no longer has.
+    std::fs::write(h.dir.path().join("bin/docker-label"), "on").unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&h.ok(&["status", "-e", e, "--json"]).stdout).unwrap();
+    assert_eq!(json["docker_needs_recreate"], true, "{json}");
+    let text = flat(&h.ok(&["status", "-e", e]).stdout);
+    assert!(
+        text.contains(&format!("docker off after `{recreate}`")),
+        "{text}"
+    );
+}
+
+#[test]
+fn init_with_docker_is_refused_before_it_writes_where_docker_cant_run() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.display().to_string();
+    let refused = |args: &[&str]| {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(!h.dir.path().join("umpio/config/envs/web.toml").exists());
+        flat(&out.stderr)
+    };
+    // Docker without Sysbox.
+    let said = refused(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(said.contains("only under Sysbox"), "{said}");
+    assert!(said.contains("leave out `--docker`"), "{said}");
+    h.stub(&STUB.replace("  ps) ;;", "  ps) ;;\n  info) echo sysbox-runc ;;"));
+    // config.toml's sudo off (`--no-sudo` can't go with `--docker`).
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{text}sudo = false\n")).unwrap();
+    let said = refused(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(said.contains("would have sudo off"), "{said}");
+    std::fs::write(&global, text).unwrap();
+    h.ok(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(
+        h.read_env("web").contains("docker = true"),
+        "{}",
+        h.read_env("web")
+    );
 }
 
 #[test]

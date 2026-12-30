@@ -35,11 +35,12 @@ link-dev:
     mkdir -p ~/.local/bin
     ln -sfn "{{target}}/debug/umpio" ~/.local/bin/umpio-dev
 
-# Build the gate, vault, tools and base images where the CLI runs them.
+# Build the gate, vault, tools, docker and base images where the CLI runs them.
 images:
     {{runtime}} build {{builder}} -f Containerfile --target gate -t localhost/umpio-gate:dev .
     {{runtime}} build {{builder}} -f Containerfile --target vault -t localhost/umpio-vault:dev .
     {{runtime}} build {{builder}} -f Containerfile --target tools -t localhost/umpio-tools:dev .
+    {{runtime}} build {{builder}} -f Containerfile --target docker -t localhost/umpio-docker:dev .
     {{runtime}} build {{builder}} -f image/Containerfile -t localhost/umpio-base:dev image
 
 # libghostty-vt, which the sandbox helper links on Linux (`tools/libghostty.sh`), into
@@ -89,7 +90,7 @@ it:
 # sudo off and a company proxy: envs made and removed in this build's instance (`umpio-dev`).
 # Needs a container runtime and `just images`.
 e2e:
-    cargo test -p cli --test pull_on_stop --test grpc --test shares --test mounts --test servers --test old_config --test terminal --test sudo --test proxy -- --ignored --nocapture
+    cargo test -p cli --test pull_on_stop --test grpc --test shares --test mounts --test servers --test old_config --test terminal --test sudo --test proxy --test docker -- --ignored --nocapture
 
 # UI tests: the built SPA against fixtures of a real API (Playwright, headless Chromium).
 test-ui:

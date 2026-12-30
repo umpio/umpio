@@ -16,7 +16,8 @@ use crate::state::EnvState;
 pub use self::access::{Approval, allow, approve, reject, requests, revoke};
 pub use self::egress::{Only, egress, egress_close, egress_keep, egress_open};
 pub use self::lifecycle::{
-    down, down_all, edit, remove_env, reset_home, rm, sudo, unpushed, up, up_all,
+    DOCKER_PRESET, docker, down, down_all, edit, remove_env, reset_home, rm, sudo, turn_docker,
+    unpushed, up, up_all,
 };
 pub use self::project::{project, project_needs, project_suggest};
 pub use self::pull::{PullOpts, pull, pull_on_stop, pull_targets, unpulled};

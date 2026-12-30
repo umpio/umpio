@@ -62,8 +62,15 @@ env when it ends.
 
 ## Services
 
-There is no Docker here: run a database or service as a process. A server on port 1024 or above
-is at `localhost:<port>` on the user's machine: give them that URL, never a tunnelling service.
+Where `sandbox status` says `docker: on`, Docker works as on a laptop (compose, Testcontainers,
+`docker build`): its containers meet the same gate, and a bind mount names a path in this env. A
+build step whose tool trusts only the system's CA store (apt from an `https` source) can't
+verify the gate: request an uninspected tunnel to that host (`<host>:443`), and leave the
+Dockerfile's trust as it is. Elsewhere there is no Docker: run a database or service as a
+process.
+
+A server on port 1024 or above, a published port too, is at `localhost:<port>` on the user's
+machine: give them that URL, never a tunnelling service.
 
 ## Toolchains and packages
 
