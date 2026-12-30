@@ -1271,57 +1271,6 @@ impl Runtime {
         Ok(out)
     }
 
-    /// A network with no route out. `route_via` installs a default route to that address in
-    /// every container on the network (podman); Docker gets it from a helper later. Apple's is
-    /// host-only, its gateway the subnet's first address.
-    pub fn create_internal_network(
-        &self,
-        name: &str,
-        subnet: &str,
-        gateway: &str,
-        route_via: Option<&str>,
-        labels: &[(String, String)],
-    ) -> Result<()> {
-        if self.network_exists(name) {
-            return Ok(());
-        }
-        let mut args: Vec<String> = vec![
-            "network".into(),
-            "create".into(),
-            "--internal".into(),
-            "--subnet".into(),
-            subnet.into(),
-        ];
-        if self.flavor != Flavor::Apple {
-            args.extend(["--gateway".into(), gateway.into()]);
-        }
-        match self.flavor {
-            Flavor::Apple => {}
-            Flavor::Podman => {
-                args.push("--disable-dns".into());
-                if let Some(r) = route_via {
-                    args.push("--route".into());
-                    args.push(format!("0.0.0.0/0,{r}"));
-                }
-            }
-            Flavor::Docker => {
-                for o in [
-                    "com.docker.network.bridge.gateway_mode_ipv4=isolated",
-                    "com.docker.network.bridge.gateway_mode_ipv6=isolated",
-                ] {
-                    args.push("-o".into());
-                    args.push(o.into());
-                }
-            }
-        }
-        for (k, v) in self.kept(labels) {
-            args.push("--label".into());
-            args.push(format!("{k}={v}"));
-        }
-        args.push(name.into());
-        self.run(args).map(|_| ())
-    }
-
     pub fn create_bridge_network(
         &self,
         name: &str,

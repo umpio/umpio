@@ -85,6 +85,10 @@ macro_rules! dir {
     (dev_net) => {
         "/run/umpio-net"
     };
+    // On podman and Docker: the env's `link` volume, the gate's tun socket in it.
+    (link) => {
+        "/run/umpio-link"
+    };
     // The sockets of the dev user's terminal sessions (`tools/src/pty.rs`).
     (pty) => {
         "/tmp/umpio-pty"
@@ -110,6 +114,7 @@ pub const GATE_STATE_DIR: &str = dir!(gate_state);
 pub const VAULT_SOCKETS_DIR: &str = dir!(vault_sockets);
 pub const GATE_NET_DIR: &str = dir!(gate_net);
 pub const DEV_NET_DIR: &str = dir!(dev_net);
+pub const LINK_DIR: &str = dir!(link);
 /// What every variable the product sets in a container starts with ([`env_var!`]).
 pub const ENV_PREFIX: &str = env_var!("");
 
@@ -129,8 +134,6 @@ pub const DENIED_HEADER: &str = "x-umpio-denied";
 pub const BLOCKED_BY: &str = "blocked-by-umpio";
 /// The hosts the self-test probes, which no DNS answers.
 pub const SELFTEST_DOMAIN: &str = "selftest.umpio.invalid";
-/// What `setup`'s listener on the host network answers, which the self-test must not reach.
-pub const PROBE_BANNER: &str = "umpio-probe";
 /// The MCP server the sandbox helper registers with each agent.
 pub const MCP_SERVER: &str = "umpio-sandbox";
 /// The ref a push request's commits are fetched into (`cli/src/push.rs`).
@@ -179,7 +182,8 @@ pub mod vars {
     pub const SUDO: &str = env_var!("SUDO");
     /// `on` on a dev container made with `docker = true`: init.sh starts `sandbox dockerd`.
     pub const DOCKER: &str = env_var!("DOCKER");
-    /// `tun` on a dev container without a network card (Apple).
+    /// How the dev container's end of its tun link reaches the gate's: `connect` to the gate's
+    /// socket in the `link` volume, or `listen` on its own, which the host joins (Apple).
     pub const NET: &str = env_var!("NET");
     /// `startup`: init.sh closes the container's output once ready (Apple).
     pub const OUTPUT: &str = env_var!("OUTPUT");
@@ -218,12 +222,12 @@ mod tests {
             (VAULT_SOCKETS_DIR, format!("/run/{NAME}-vault")),
             (GATE_NET_DIR, format!("/run/{NAME}-gate-net")),
             (DEV_NET_DIR, format!("/run/{NAME}-net")),
+            (LINK_DIR, format!("/run/{NAME}-link")),
             (ENV_PREFIX, format!("{upper}_")),
             (LABEL_PREFIX, format!("{NAME}.")),
             (DENIED_HEADER, format!("x-{NAME}-denied")),
             (BLOCKED_BY, format!("blocked-by-{NAME}")),
             (SELFTEST_DOMAIN, format!("selftest.{NAME}.invalid")),
-            (PROBE_BANNER, format!("{NAME}-probe")),
             (MCP_SERVER, format!("{NAME}-sandbox")),
             (PUSH_REF, format!("refs/{NAME}/push")),
         ] {

@@ -1076,7 +1076,7 @@ async fn env_action(
                 )?;
             }
             "selftest" => {
-                let r = env::selftest(&ctx, &name, None)?;
+                let r = env::selftest(&ctx, &name)?;
                 return Ok(serde_json::to_value(r)?);
             }
             "open" => {

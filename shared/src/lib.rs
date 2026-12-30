@@ -41,6 +41,13 @@ pub const TRANSPARENT_PORT: u16 = 15001;
 pub const VAULT_SOCKET: &str = crate::dir!(run, "vault/vault.sock");
 /// Hostname the sandbox uses for the gate.
 pub const GATE_HOST: &str = "gate";
+/// The gate's end of every env's tun link (`tun`), the dev container's only one.
+pub const LINK_GATE: std::net::Ipv4Addr = std::net::Ipv4Addr::new(169, 254, 1, 1);
+/// The dev container's end of its tun link.
+pub const LINK_DEV: std::net::Ipv4Addr = std::net::Ipv4Addr::new(169, 254, 1, 2);
+/// Where the gate listens for the dev's end of the tun link on podman and Docker, in the env's
+/// `link` volume, which the dev container mounts read-only.
+pub const LINK_SOCKET: &str = crate::dir!(link, "net.sock");
 /// Where the sandbox helper is in a dev container (the read-only tools volume).
 pub const SANDBOX: &str = crate::dir!(opt, "bin/sandbox");
 /// The dev container's CA bundle: the public roots and the gate's CA.

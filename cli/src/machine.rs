@@ -363,31 +363,79 @@ pub fn wrapper_release(runtime: &str) -> Option<&str> {
 /// backing file that blocks the next start, so the container keeps its own writable layer; and
 /// its default dentry cache is too small for a repo's tree, which a mounted share's
 /// `git status` would then walk anew each time. A tree of up to 100,000 files stays cached, at
-/// about 3 to 5 KB of the sandbox's memory and a descriptor for each file it walked.
-pub const RUNSC_FLAGS: &str = "--ignore-cgroups --allow-suid --overlay2=none --dcache=100000";
+/// about 3 to 5 KB of the sandbox's memory and a descriptor for each file it walked. The dev
+/// end of the tun link connects to the gate's socket in the `link` volume, the one socket of
+/// the machine's in its mounts.
+pub const RUNSC_FLAGS: &str =
+    "--ignore-cgroups --allow-suid --overlay2=none --dcache=100000 --host-uds=open";
+
+/// What a dev container whose one link is its tun device adds: the sandbox's own network,
+/// holding only its loopback. runsc copies no interface that is down from the container's
+/// namespace, and podman's `--network none` leaves the loopback down there.
+pub const RUNSC_LINK_FLAGS: &str = "--network=none";
 
 /// What a Docker env's sandbox adds: raw sockets for dockerd, and packets it writes itself, for
 /// the ARP Docker 28 and later sends on its bridges.
 pub const RUNSC_DOCKER_FLAGS: &str = "--net-raw --allow-packet-socket-write";
 
-/// The wrapper script around `runsc` at `runsc`; with `docker`, a Docker env's.
-pub fn runsc_wrapper(runsc: &str, docker: bool) -> String {
-    let more = if docker {
-        format!(" {RUNSC_DOCKER_FLAGS}")
-    } else {
-        String::new()
-    };
-    format!("#!/bin/sh\nexec {runsc} {RUNSC_FLAGS}{more} \"$@\"\n")
+/// umpio's runsc wrappers, side by side in one folder, each named for the dev containers it
+/// runs. Podman keeps a container's runtime path, so a dev container an older umpio made keeps
+/// running on the plain one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wrapper {
+    /// Dev containers an older umpio made, with a network card.
+    Bridged,
+    /// A dev container whose one link is its tun device.
+    Link,
+    /// A Docker env's dev container, on its tun link too.
+    Docker,
 }
 
-/// Where Docker envs' wrapper is: beside `wrapper`, the others'.
-pub fn docker_wrapper(wrapper: &str) -> String {
-    format!("{wrapper}-docker")
+impl Wrapper {
+    pub const ALL: [Wrapper; 3] = [Wrapper::Bridged, Wrapper::Link, Wrapper::Docker];
+
+    /// Where this wrapper is, beside umpio's wrapper `runtime` of any kind.
+    pub fn at(self, runtime: &str) -> String {
+        let suffix = match self {
+            Wrapper::Bridged => "",
+            Wrapper::Link => "-link",
+            Wrapper::Docker => "-docker",
+        };
+        format!("{}{suffix}", plain_wrapper(runtime))
+    }
+
+    fn flags(self) -> String {
+        match self {
+            Wrapper::Bridged => RUNSC_FLAGS.into(),
+            Wrapper::Link => format!("{RUNSC_FLAGS} {RUNSC_LINK_FLAGS}"),
+            Wrapper::Docker => format!("{RUNSC_FLAGS} {RUNSC_LINK_FLAGS} {RUNSC_DOCKER_FLAGS}"),
+        }
+    }
 }
 
-/// The others' wrapper beside `runtime`, which may be a Docker env's.
+/// The wrapper script of kind `wrapper` around the `runsc` at `runsc`.
+pub fn runsc_wrapper(runsc: &str, wrapper: Wrapper) -> String {
+    format!("#!/bin/sh\nexec {runsc} {} \"$@\"\n", wrapper.flags())
+}
+
+/// The plain wrapper beside `runtime`, umpio's wrapper of any kind.
 fn plain_wrapper(runtime: &str) -> &str {
-    runtime.strip_suffix("-docker").unwrap_or(runtime)
+    ["-docker", "-link"]
+        .iter()
+        .find_map(|s| runtime.strip_suffix(s))
+        .unwrap_or(runtime)
+}
+
+/// What a dev container made now runs on under gVisor, where config.toml's `gvisor` names
+/// `gvisor`: the link wrapper beside umpio's own; a runsc of the user's as it is, with the
+/// user's flags.
+pub fn link_runtime(paths: &crate::paths::Paths, gvisor: &str) -> String {
+    let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
+    if umpio_wrapper(gvisor) || Path::new(gvisor) == local {
+        Wrapper::Link.at(gvisor)
+    } else {
+        gvisor.into()
+    }
 }
 
 /// Where the flags the runsc wrappers were last written with are kept.
@@ -395,22 +443,22 @@ fn wrapper_flags(paths: &crate::paths::Paths) -> PathBuf {
     paths.data.join("runsc-flags")
 }
 
-/// What [`wrapper_flags`] holds once both wrappers carry today's flags.
+/// What [`wrapper_flags`] holds once every wrapper carries today's flags.
 fn flags_record() -> String {
-    format!("{RUNSC_FLAGS}\n{RUNSC_DOCKER_FLAGS}")
+    Wrapper::ALL.map(Wrapper::flags).join("\n")
 }
 
-/// Record that the runsc wrappers now carry [`RUNSC_FLAGS`] and [`RUNSC_DOCKER_FLAGS`].
+/// Record that the runsc wrappers now carry today's flags.
 pub fn wrapper_written(paths: &crate::paths::Paths) -> Result<()> {
     std::fs::create_dir_all(&paths.data)?;
     std::fs::write(wrapper_flags(paths), flags_record())?;
     Ok(())
 }
 
-/// Write the runsc wrapper at `runtime`, and the Docker envs' beside it, again where they are
-/// umpio's own (in umpio's VM, or setup's in this machine's data folder) and an older umpio
-/// wrote them: podman keeps a container's runtime path, so the next start of a gVisor container
-/// takes the flags. A call into the VM once per change of the flags.
+/// Write every runsc wrapper beside `runtime` again where they are umpio's own (in umpio's VM,
+/// or setup's in this machine's data folder) and an older umpio wrote them: podman keeps a
+/// container's runtime path, so the next start of a gVisor container takes the flags. A call
+/// into the VM once per change of the flags.
 pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str) -> Result<()> {
     if std::fs::read_to_string(wrapper_flags(paths)).is_ok_and(|f| f == flags_record()) {
         return Ok(());
@@ -421,12 +469,8 @@ pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str)
         write_wrapper(&rt.bin, runtime)?;
     } else if Path::new(runtime) == local {
         let script = std::fs::read_to_string(&local)?;
-        let docker = PathBuf::from(docker_wrapper(runtime));
-        for (at, want) in [(&local, false), (&docker, true)] {
-            let now = std::fs::read_to_string(at).unwrap_or_default();
-            if let Some(want) = rewritten(&script, want).filter(|w| *w != now) {
-                write_local(at, &want)?;
-            }
+        if let Some(runsc) = runsc_of(&script) {
+            local_wrappers(&local, runsc)?;
         }
     } else {
         return Ok(());
@@ -434,18 +478,30 @@ pub fn current_wrapper(paths: &crate::paths::Paths, rt: &Runtime, runtime: &str)
     wrapper_written(paths)
 }
 
-/// Wrapper `script`'s `runsc` in a wrapper as [`runsc_wrapper`] writes it now.
-fn rewritten(script: &str, docker: bool) -> Option<String> {
-    let runsc = script
+/// The `runsc` a wrapper `script` runs.
+fn runsc_of(script: &str) -> Option<&str> {
+    script
         .lines()
         .find_map(|l| l.strip_prefix("exec "))?
         .split(' ')
-        .next()?;
-    Some(runsc_wrapper(runsc, docker))
+        .next()
+}
+
+/// Write umpio's wrappers on this machine beside the plain one at `plain`, around the `runsc`
+/// at `runsc`, where they differ.
+pub fn local_wrappers(plain: &Path, runsc: &str) -> Result<()> {
+    for wrapper in Wrapper::ALL {
+        let at = PathBuf::from(wrapper.at(&plain.display().to_string()));
+        let want = runsc_wrapper(runsc, wrapper);
+        if std::fs::read_to_string(&at).ok().as_deref() != Some(want.as_str()) {
+            write_local(&at, &want)?;
+        }
+    }
+    Ok(())
 }
 
 /// Write a wrapper on this machine, runnable.
-pub fn write_local(at: &Path, script: &str) -> Result<()> {
+fn write_local(at: &Path, script: &str) -> Result<()> {
     std::fs::write(at, script)?;
     #[cfg(unix)]
     {
@@ -833,25 +889,67 @@ pub fn prepare(bin: &str) -> Result<()> {
     write_wrapper(bin, &runsc_path())
 }
 
-/// Write umpio's wrapper at `wrapper`, and the Docker envs' beside it, around the `runsc` in
-/// their folder.
+/// Write umpio's wrappers beside the plain one at `wrapper`, around the `runsc` in their
+/// folder.
 fn write_wrapper(bin: &str, wrapper: &str) -> Result<()> {
     let dir = Path::new(wrapper)
         .parent()
         .and_then(Path::to_str)
         .unwrap_or_default();
     let runsc = format!("{dir}/runsc");
-    let docker = docker_wrapper(wrapper);
+    let writes = Wrapper::ALL.map(|w| {
+        format!(
+            "printf %s {} | sudo tee {} >/dev/null",
+            crate::text::sh_quote(&runsc_wrapper(&runsc, w)),
+            w.at(wrapper)
+        )
+    });
+    let all = Wrapper::ALL.map(|w| w.at(wrapper)).join(" ");
     ssh(
         bin,
-        &format!(
-            "printf %s {} | sudo tee {wrapper} >/dev/null && printf %s {} | sudo tee {docker} \
-             >/dev/null && sudo chmod 755 {wrapper} {docker}",
-            crate::text::sh_quote(&runsc_wrapper(&runsc, false)),
-            crate::text::sh_quote(&runsc_wrapper(&runsc, true)),
-        ),
+        &format!("{} && sudo chmod 755 {all}", writes.join(" && ")),
     )
     .context("install the runsc wrappers")?;
+    Ok(())
+}
+
+/// What the tun link needs in umpio's VM that SELinux doesn't allow: a crun container
+/// (`container_t`: the gate, a dev container with `isolation = "container"`) opening the tun
+/// device, which only containers given the device have; and a Docker env's dev container under
+/// crun (`container_engine_t`) connecting to its gate's socket, the one socket in its mounts. A
+/// policy module of umpio's, in CIL, which `semodule` takes as text.
+pub const TUN_POLICY: &str = "\
+(allow container_t tun_tap_device_t (chr_file (getattr open read write ioctl)))
+(allow container_engine_t container_t (unix_stream_socket (connectto)))";
+const TUN_MODULE: &str = "umpio_tun";
+
+/// Where the policy umpio's VM was last given is kept.
+fn policy_record(paths: &crate::paths::Paths) -> PathBuf {
+    paths.data.join("vm-policy")
+}
+
+/// Install [`TUN_POLICY`] in umpio's VM where this umpio hasn't yet, or with `again` (a new
+/// VM): a call into the VM once per change of the policy. A VM without SELinux (WSL's) takes
+/// none.
+pub fn current_policy(paths: &crate::paths::Paths, bin: &str, again: bool) -> Result<()> {
+    let record = policy_record(paths);
+    if !again && std::fs::read_to_string(&record).is_ok_and(|p| p == TUN_POLICY) {
+        return Ok(());
+    }
+    crate::progress::wait("allowing the tun device in umpio's VM", || {
+        ssh(
+            bin,
+            &format!(
+                "[ -d /sys/fs/selinux ] || exit 0; d=$(mktemp -d); \
+                 printf '%s\\n' {} >\"$d/{TUN_MODULE}.cil\" && sudo semodule -i \"$d/{TUN_MODULE}.cil\"; \
+                 r=$?; rm -rf \"$d\"; exit $r",
+                crate::text::sh_quote(TUN_POLICY)
+            ),
+        )
+        .context("install umpio's SELinux module for the tun device")
+    })?;
+    std::fs::create_dir_all(&paths.data)?;
+    std::fs::write(record, TUN_POLICY)?;
     Ok(())
 }
 
@@ -1019,18 +1117,47 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapper_an_older_umpio_wrote_gets_todays_flags_around_its_runsc() {
+    fn each_wrapper_carries_the_flags_of_the_dev_containers_it_runs() {
+        use super::{RUNSC_DOCKER_FLAGS, RUNSC_LINK_FLAGS, Wrapper, runsc_wrapper};
         let old = "#!/bin/sh\nexec /usr/bin/runsc --ignore-cgroups --allow-suid \
                    --overlay2=none \"$@\"\n";
-        for docker in [false, true] {
-            assert_eq!(
-                super::rewritten(old, docker),
-                Some(super::runsc_wrapper("/usr/bin/runsc", docker))
-            );
+        assert_eq!(super::runsc_of(old), Some("/usr/bin/runsc"));
+        assert_eq!(super::runsc_of("#!/bin/sh\necho mine\n"), None);
+        let has = |w, flags| runsc_wrapper("/r", w).contains(flags);
+        // A dev container with a network card keeps it; one on its tun link has a loopback.
+        assert!(!has(Wrapper::Bridged, RUNSC_LINK_FLAGS));
+        assert!(has(Wrapper::Link, RUNSC_LINK_FLAGS) && !has(Wrapper::Link, "--net-raw"));
+        assert!(has(Wrapper::Docker, RUNSC_LINK_FLAGS) && has(Wrapper::Docker, RUNSC_DOCKER_FLAGS));
+        let plain = super::runsc_path();
+        for w in Wrapper::ALL {
+            for from in Wrapper::ALL {
+                assert_eq!(w.at(&from.at(&plain)), w.at(&plain));
+            }
         }
-        assert_eq!(super::rewritten("#!/bin/sh\necho mine\n", false), None);
-        assert!(super::runsc_wrapper("/r", true).contains(super::RUNSC_DOCKER_FLAGS));
-        assert!(!super::runsc_wrapper("/r", false).contains("--net-raw"));
+        assert_eq!(Wrapper::Bridged.at(&plain), plain);
+        assert_eq!(Wrapper::Link.at(&plain), format!("{plain}-link"));
+    }
+
+    #[test]
+    fn a_dev_container_runs_on_umpios_link_wrapper_or_the_users_own_runsc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = crate::paths::Paths {
+            config: tmp.path().join("config"),
+            data: tmp.path().join("data"),
+        };
+        let local = paths.data.join(shared::identity::RUNSC_WRAPPER);
+        let local = local.to_str().unwrap();
+        for ours in [
+            &super::runsc_path(),
+            "/usr/local/lib/gvisor/umpio-runsc",
+            local,
+        ] {
+            assert_eq!(super::link_runtime(&paths, ours), format!("{ours}-link"));
+        }
+        assert_eq!(
+            super::link_runtime(&paths, "/usr/bin/runsc"),
+            "/usr/bin/runsc"
+        );
     }
 
     #[test]
@@ -1056,15 +1183,13 @@ mod tests {
         std::fs::write(&wrapper, old).unwrap();
         let at = wrapper.to_str().unwrap();
         super::current_wrapper(&ours, &local, at).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(&wrapper).unwrap(),
-            super::runsc_wrapper("/usr/bin/runsc", false)
-        );
-        // Docker envs' wrapper, beside it, around the same runsc.
-        assert_eq!(
-            std::fs::read_to_string(super::docker_wrapper(at)).unwrap(),
-            super::runsc_wrapper("/usr/bin/runsc", true)
-        );
+        // Every kind, beside it, around the same runsc.
+        for w in super::Wrapper::ALL {
+            assert_eq!(
+                std::fs::read_to_string(w.at(at)).unwrap(),
+                super::runsc_wrapper("/usr/bin/runsc", w)
+            );
+        }
         assert_eq!(
             std::fs::read_to_string(super::wrapper_flags(&ours)).unwrap(),
             super::flags_record()

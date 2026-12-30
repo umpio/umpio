@@ -649,7 +649,8 @@ fn podman_ready(
     let rt = Runtime::from_config(global)?;
     if rt.flavor == Flavor::Podman && machine::supported() {
         // Envs run in umpio's own VM: none of your folders, an ID range per env, gVisor.
-        if !machine::exists(&rt.bin) {
+        let new = !machine::exists(&rt.bin);
+        if new {
             let memory = machine::host_memory_mib().map_or(4096, machine::half_memory_mib);
             let cpus = u32::try_from(d.cpus / 2).unwrap_or(2).max(2);
             machine::create(&rt.bin, cpus, memory)?;
@@ -668,6 +669,7 @@ fn podman_ready(
             );
         }
         machine::wrapper_written(paths)?;
+        machine::current_policy(paths, &rt.bin, new)?;
         global.connection = Some(machine::name().into());
         global.gvisor = Some(machine::runsc_path());
         out!(
@@ -680,12 +682,7 @@ fn podman_ready(
             Some(runsc) => {
                 let wrapper = paths.data.join(shared::identity::RUNSC_WRAPPER);
                 std::fs::create_dir_all(&paths.data)?;
-                machine::write_local(&wrapper, &machine::runsc_wrapper(&runsc, false))?;
-                let docker = machine::docker_wrapper(&wrapper.display().to_string());
-                machine::write_local(
-                    std::path::Path::new(&docker),
-                    &machine::runsc_wrapper(&runsc, true),
-                )?;
+                machine::local_wrappers(&wrapper, &runsc)?;
                 machine::wrapper_written(paths)?;
                 Some(wrapper.display().to_string())
             }
@@ -1313,30 +1310,6 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
         }
         Err(_) => out.say("vault: not running (starts with the first `umpio up`)".into()),
     }
-    let probe_port = 47_000 + (rand::random::<u16>() % 1000);
-    let probe_name = format!("{}-{probe_port}", shared::identity::PROBE_BANNER);
-    // A host-network listener on the env's gateway; Apple's dev containers have no network.
-    let probe = crate::progress::wait("starting a probe for the self-tests", || {
-        if ctx.rt.flavor == Flavor::Apple {
-            bail!("no host network");
-        }
-        ctx.rt.run([
-            "run",
-            "-d",
-            "--rm",
-            "--name",
-            &probe_name,
-            "--network",
-            "host",
-            &ctx.image("tools"),
-            "sh",
-            "-c",
-            &format!(
-                "while true; do echo {} | nc -l -p {probe_port}; done",
-                shared::identity::PROBE_BANNER
-            ),
-        ])
-    });
     for env_name in config::list_envs(&ctx.paths)? {
         if let Some(n) = crate::ca::notice(&ctx.paths.env_state(&env_name), &env_name) {
             out.say(format!("env {env_name}: CA {n}"));
@@ -1345,13 +1318,8 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
             out.say(format!("env {env_name}: not running"));
             continue;
         }
-        let Some(st) = crate::state::EnvState::load(&ctx.paths, &env_name)? else {
-            continue;
-        };
-        let gw = names::addrs(st.octet).gateway;
-        let probe_addr = probe.is_ok().then(|| format!("{gw}:{probe_port}"));
         let tested = crate::progress::wait(&format!("testing `{env_name}`'s isolation"), || {
-            env::selftest(ctx, &env_name, probe_addr.as_deref())
+            env::selftest(ctx, &env_name)
         });
         match tested {
             Ok(r) => {
@@ -1375,9 +1343,6 @@ fn checks(ctx: &Ctx, network: bool, fix: bool, out: &mut Checks) -> Result<bool>
                 out.say(format!("env {env_name}: self-test failed to run: {e:#}"));
             }
         }
-    }
-    if probe.is_ok() {
-        let _ = ctx.rt.run(["rm", "-f", &probe_name]);
     }
     Ok(ok)
 }

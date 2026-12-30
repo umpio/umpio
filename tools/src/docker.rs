@@ -1,7 +1,8 @@
 //! A Docker env's daemon (`docker = true`). `sandbox dockerd` holds Docker's socket from
 //! init.sh and starts dockerd at its first connection, with what the kernel it finds needs, so
 //! an env that never uses Docker runs no daemon. `runc` (this binary by that name, first on
-//! dockerd's `PATH`) gives every inner container the env's CA before Docker's runc runs it.
+//! dockerd's `PATH`) refuses an image for another architecture and gives every inner container
+//! the env's CA before Docker's runc runs it.
 // Only Linux runs them; elsewhere the tests do.
 #![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
@@ -28,8 +29,6 @@ enum Kernel {
     /// gVisor's netstack has no nftables and no `addrtype` match: Docker's own rules fail, so
     /// its networks are masqueraded with legacy iptables instead.
     Gvisor,
-    /// Apple's VM: `/proc/sys` is read-only, and dockerd sets sysctls on inner containers.
-    Apple,
     Linux,
 }
 
@@ -126,7 +125,8 @@ const INNER_BUNDLE: &str = "/dev/umpio-ca-bundle.pem";
 
 /// `spec` with the env's CA bundle: bound read-only at [`INNER_BUNDLE`], and the variables
 /// that name it where the image sets none. Outside a build, also over each system bundle the
-/// image holds as a file (`holds`), for clients that read only that; a build step keeps its
+/// image holds as a file (`holds`), for clients that read only that, and over a file the
+/// image's own CA variable names (curl's image sets its own bundle); a build step keeps its
 /// own, as a bind there makes `update-ca-certificates` fail (a rename onto a mount point).
 /// False when the spec isn't one to change.
 fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool {
@@ -141,9 +141,20 @@ fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool 
     let Some(o) = spec.as_object_mut() else {
         return false;
     };
+    let own: Vec<String> = o
+        .get("process")
+        .and_then(|p| p["env"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|v| v.split_once('='))
+        .filter(|(name, at)| shared::CA_VARS.contains(name) && at.starts_with('/'))
+        .map(|(_, at)| at.to_string())
+        .collect();
     let mut at = vec![INNER_BUNDLE];
     if !build {
         at.extend(SYSTEM_BUNDLES.into_iter().filter(|p| holds(p)));
+        at.extend(own.iter().map(String::as_str).filter(|p| holds(p)));
     }
     let Some(mounts) = o
         .entry("mounts")
@@ -219,7 +230,167 @@ fn add_ca(args: &[String]) {
     }
 }
 
-/// `runc`, as Docker's stack runs it: the CA, then Docker's runc in this process.
+/// The program a container of `bundle` starts, with its spec `spec`: its first argument, found
+/// in the container's root on the container's `PATH` where it names no folder.
+fn entry_program(spec: &Value, bundle: &Path) -> Option<PathBuf> {
+    let root = rootfs(spec, bundle)?;
+    let program = spec["process"]["args"][0].as_str()?;
+    if program.contains('/') {
+        let cwd = spec["process"]["cwd"].as_str().unwrap_or("/");
+        let at = Path::new(cwd).join(program);
+        return in_root(&root, at.to_str()?);
+    }
+    let path = spec["process"]["env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|v| v.strip_prefix("PATH="))
+        .unwrap_or("/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+    path.split(':')
+        .filter_map(|dir| in_root(&root, &format!("{dir}/{program}")))
+        .find(|p| p.is_file())
+}
+
+/// Where `path` is in the container's root `root`, its links followed as the container would
+/// (an absolute target from the root, never above it).
+fn in_root(root: &Path, path: &str) -> Option<PathBuf> {
+    let mut done: Vec<String> = Vec::new();
+    let mut todo: std::collections::VecDeque<String> = parts(path).collect();
+    let mut links = 0;
+    while let Some(part) = todo.pop_front() {
+        match part.as_str() {
+            "." => continue,
+            ".." => {
+                done.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let here: PathBuf = done.iter().chain([&part]).collect();
+        let Ok(target) = std::fs::read_link(root.join(&here)) else {
+            done.push(part);
+            continue;
+        };
+        links += 1;
+        if links > 40 {
+            return None;
+        }
+        let target = target.to_str()?;
+        if target.starts_with('/') {
+            done.clear();
+        }
+        for (i, p) in parts(target).enumerate() {
+            todo.insert(i, p);
+        }
+    }
+    Some(root.join(done.iter().collect::<PathBuf>()))
+}
+
+fn parts(path: &str) -> impl Iterator<Item = String> + '_ {
+    path.split('/').filter(|p| !p.is_empty()).map(String::from)
+}
+
+/// The architecture an ELF file `head` (its first 20 bytes or more) is for, as Docker names
+/// platforms; `None` for a file that isn't ELF (a script) or a machine it doesn't name.
+fn elf_platform(head: &[u8]) -> Option<&'static str> {
+    if head.get(..4)? != b"\x7fELF" {
+        return None;
+    }
+    let machine = [*head.get(18)?, *head.get(19)?];
+    let machine = match head[5] {
+        2 => u16::from_be_bytes(machine),
+        _ => u16::from_le_bytes(machine),
+    };
+    Some(match machine {
+        3 => "386",
+        21 => "ppc64le",
+        22 => "s390x",
+        40 => "arm",
+        62 => "amd64",
+        183 => "arm64",
+        243 => "riscv64",
+        _ => return None,
+    })
+}
+
+/// The platform of the env, as Docker names it.
+fn env_platform() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+/// Why a `runc create` or `run` command line (`args`) is refused: its container starts a
+/// program built for another architecture than the env's, which nothing here emulates (gVisor
+/// can't, so no runtime does).
+fn foreign_image(args: &[String]) -> Option<String> {
+    use std::io::Read;
+    let bundle = bundle_of(args)?;
+    let spec: Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("config.json")).ok()?).ok()?;
+    let program = entry_program(&spec, &bundle)?;
+    let mut head = [0u8; 20];
+    std::fs::File::open(&program)
+        .ok()?
+        .read_exact(&mut head)
+        .ok()?;
+    let theirs = elf_platform(&head)?;
+    let ours = env_platform();
+    (theirs != ours).then(|| {
+        format!(
+            "the image is for linux/{theirs}, and umpio runs images for the env's platform, \
+             linux/{ours}, only: use one built for linux/{ours}"
+        )
+    })
+}
+
+/// Where runc's global options before its command (`args`) send its log, and whether as JSON.
+fn log_of(args: &[String]) -> Option<(PathBuf, bool)> {
+    let (mut log, mut json) = (None, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--log" => log = it.next().map(PathBuf::from),
+            "--log-format" => json = it.next().is_some_and(|f| f == "json"),
+            "--log-format=json" => json = true,
+            "--root" | "--criu" | "--rootless" => {
+                it.next();
+            }
+            a if a.starts_with("--log=") => log = Some(PathBuf::from(&a[6..])),
+            a if !a.starts_with('-') => break,
+            _ => {}
+        }
+    }
+    log.map(|l| (l, json))
+}
+
+/// Say `why` a container can't start where Docker reads it: runc's log, which containerd
+/// shows as the error, and stderr.
+fn refuse(args: &[String], why: &str) {
+    eprintln!("{why}");
+    let Some((log, json_format)) = log_of(args) else {
+        return;
+    };
+    let line = if json_format {
+        json!({"level": "error", "msg": why}).to_string()
+    } else {
+        format!("level=error msg={why:?}")
+    };
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(log)
+    {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// `runc`, as Docker's stack runs it: an image for another architecture refused, the CA, then
+/// Docker's runc in this process.
 #[cfg(target_os = "linux")]
 pub fn runc(args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
     use std::os::unix::process::CommandExt;
@@ -227,6 +398,10 @@ pub fn runc(args: Vec<std::ffi::OsString>) -> std::process::ExitCode {
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
+    if let Some(why) = foreign_image(&text) {
+        refuse(&text, &why);
+        return std::process::ExitCode::FAILURE;
+    }
     add_ca(&text);
     let e = std::process::Command::new(format!("{DIR}/bin/runc"))
         .arg0("runc")
@@ -328,8 +503,6 @@ mod daemon {
         };
         if release.to_string_lossy().contains("gvisor") {
             Kernel::Gvisor
-        } else if std::env::var(vars::NET).is_ok_and(|v| v == "tun") {
-            Kernel::Apple
         } else {
             Kernel::Linux
         }
@@ -426,7 +599,8 @@ mod daemon {
                 run(log, &rule("-A"));
             }
         }
-        if kernel == Kernel::Apple && remount_rw("/proc/sys").is_err() {
+        // Apple's VM mounts it read-only, and dockerd sets sysctls on inner containers.
+        if kernel == Kernel::Linux && read_only(c"/proc/sys") && remount_rw("/proc/sys").is_err() {
             log.say("/proc/sys stays read-only: dockerd may not set an inner container's sysctls");
         }
         delegate_cgroups(log);
@@ -638,6 +812,84 @@ mod tests {
         s.split_whitespace().map(String::from).collect()
     }
 
+    /// The first 20 bytes of an ELF file for `machine`, little-endian.
+    fn elf(machine: u16) -> Vec<u8> {
+        let mut h = b"\x7fELF\x02\x01\x01".to_vec();
+        h.resize(18, 0);
+        h.extend(machine.to_le_bytes());
+        h
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_image_for_another_platform_is_refused_by_its_entry_program() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path();
+        let root = bundle.join("rootfs");
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("usr/bin")).unwrap();
+        let ours = if env_platform() == "arm64" { 183 } else { 62 };
+        let theirs = if ours == 183 { 62 } else { 183 };
+        std::fs::write(root.join("bin/busybox"), elf(theirs)).unwrap();
+        // A link out of the root lands in it, as in the container.
+        symlink("/bin/busybox", root.join("usr/bin/sh")).unwrap();
+        std::fs::write(root.join("bin/mine"), elf(ours)).unwrap();
+        std::fs::write(root.join("bin/script"), "#!/bin/sh\n").unwrap();
+        let refused = |args0: &str, env: &str| {
+            let spec = json!({
+                "root": {"path": "rootfs"},
+                "process": {"args": [args0], "env": [env], "cwd": "/"},
+            });
+            std::fs::write(bundle.join("config.json"), spec.to_string()).unwrap();
+            foreign_image(&args(&format!("create --bundle {} id", bundle.display())))
+        };
+        let why = refused("sh", "PATH=/usr/bin").unwrap();
+        assert!(why.contains(&format!("linux/{}", env_platform())), "{why}");
+        assert!(refused("/usr/bin/sh", "").is_some());
+        assert!(refused("../../usr/bin/sh", "").is_some());
+        assert_eq!(refused("mine", "PATH=/nowhere:/bin"), None);
+        assert_eq!(refused("script", "PATH=/bin"), None);
+        assert_eq!(refused("missing", "PATH=/bin"), None);
+        // Only a container's start is looked at.
+        assert_eq!(foreign_image(&args("start id")), None);
+    }
+
+    #[test]
+    fn an_elf_files_platform_is_read_in_its_byte_order() {
+        assert_eq!(elf_platform(&elf(62)), Some("amd64"));
+        assert_eq!(elf_platform(&elf(183)), Some("arm64"));
+        let mut s390 = elf(0);
+        s390[5] = 2;
+        s390[18..20].copy_from_slice(&22u16.to_be_bytes());
+        assert_eq!(elf_platform(&s390), Some("s390x"));
+        assert_eq!(elf_platform(b"#!/bin/sh\nexec true\n"), None);
+        assert_eq!(elf_platform(&elf(62)[..10]), None);
+    }
+
+    #[test]
+    fn a_refusal_goes_to_the_log_runc_was_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("log.json");
+        let line = format!(
+            "--root /r --log {} --log-format json create id",
+            log.display()
+        );
+        refuse(&args(&line), "the image is for linux/amd64");
+        let got: Value =
+            serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
+        assert_eq!(
+            got,
+            json!({"level": "error", "msg": "the image is for linux/amd64"})
+        );
+        assert_eq!(
+            log_of(&args("--log=/l create id")),
+            Some(("/l".into(), false))
+        );
+        assert_eq!(log_of(&args("create --log /l id")), None);
+        assert_eq!(log_of(&args("--root /r start id")), None);
+    }
+
     #[test]
     fn the_bundle_is_read_only_from_a_create_or_run_after_the_global_options() {
         let b = |s: &str| bundle_of(&args(s));
@@ -705,6 +957,40 @@ mod tests {
         let bind = &spec["mounts"][1];
         assert_eq!(bind["source"], shared::CA_BUNDLE);
         assert_eq!(bind["options"], json!(["rbind", "ro", "nosuid", "nodev"]));
+    }
+
+    #[test]
+    fn a_bundle_the_images_own_variable_names_gets_the_envs_too() {
+        let spec = || {
+            json!({
+                "root": { "path": "rootfs" },
+                "process": { "env": ["CURL_CA_BUNDLE=/cacert.pem", "HOME=/etc/ssl/cert.pem"] },
+            })
+        };
+        let at = |build: bool| {
+            let mut s = spec();
+            assert!(with_ca(&mut s, build, |p| p != "/etc/ssl/certs/ca-certificates.crt"));
+            let mounts: Vec<String> = s["mounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|m| m["destination"].as_str().map(String::from))
+                .collect();
+            (mounts, s["process"]["env"][0].clone())
+        };
+        let (running, kept) = at(false);
+        assert_eq!(
+            running,
+            [
+                INNER_BUNDLE,
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/cert.pem",
+                "/cacert.pem"
+            ]
+        );
+        assert_eq!(kept, "CURL_CA_BUNDLE=/cacert.pem");
+        // A build step keeps the image's file, as it keeps the system bundles.
+        assert_eq!(at(true).0, [INNER_BUNDLE]);
     }
 
     #[test]

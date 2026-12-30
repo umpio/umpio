@@ -1328,10 +1328,7 @@ pub fn import(file: &str, name: Option<&str>, yes: bool) -> Result<ExitCode> {
         });
     }
     std::fs::remove_file(dir.join(PARTIAL))?;
-    out!(
-        "env `{name}` imported (subnet {})",
-        names::addrs(octet).subnet
-    );
+    out!("env `{name}` imported");
     for n in notes(&ctx, &name, &head, &cfg.cfg, mounted) {
         crate::progress::note(&n);
     }

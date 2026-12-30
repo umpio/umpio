@@ -46,13 +46,15 @@ For a private registry, `docker login` inside the env works under an allow rule 
 The login is then a secret inside the env, in `~/.docker/config.json`.
 
 umpio runs images for the env's own architecture only: an image built only for amd64 doesn't
-run on an Apple silicon Mac, on any runtime.
+run on an Apple silicon Mac, on any runtime. Its container doesn't start, and Docker's error
+names the image's platform and the env's.
 
 ## HTTPS in containers
 
 Every container gets the env's CA bundle and the variables that tools read it from
 (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and others), so HTTPS through the
-gate verifies. A running container also gets the bundle over its image's system store.
+gate verifies. A running container also gets the bundle over its image's system store, and over
+a bundle file the image names in one of those variables itself.
 
 A build step gets only the variables, so that nothing of umpio's lands in the image. A tool
 there that reads only the system store, such as apt from an `https` source, can't verify the

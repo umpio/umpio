@@ -46,8 +46,12 @@ user can `exec` into any container.
 
 ### Network
 
-The dev container has no route out, because its default route and resolver are its env's gate.
-The gate inspects HTTP(S) with a per-env CA whose key never enters the sandbox, and passes a
+The dev container has no network card. Its one link is a tun device to its env's gate, which
+is its default route and resolver, and the gate takes from that link only IPv4 packets from the
+dev container's address. So nothing the sandbox writes reaches anything but the gate: not other
+protocols, spoofed sources or IPv6 router advertisements, which an env with Docker inside could
+otherwise send. A dev container made by an older umpio stays on the env's own network until
+`umpio up --recreate`, and it has no raw sockets to send such packets with. The gate inspects HTTP(S) with a per-env CA whose key never enters the sandbox, and passes a
 request only if a rule allows its host, port, method, path, body size and time. A deny beats
 every allow. The gate matches and forwards a path in one canonical form, and refuses dot
 segments, empty segments and backslashes. Host, SNI and CONNECT authority must agree.
@@ -365,7 +369,9 @@ archive adopts their config, which decides which of your secrets go to which hos
 ### Isolation
 
 With podman, dev containers run on gVisor (on Linux once `runsc` is installed), so the
-sandbox's system calls reach a user-space kernel, not the VM's or the host's. Each env's dev
+sandbox's system calls reach a user-space kernel, not the VM's or the host's. gVisor lets the
+sandbox connect to a socket of the VM's in its mounts, for its link to the gate, and the gate's
+socket is the only one there. Each env's dev
 container has its own user ID range, and none of it maps to the VM user that owns podman, the
 vault and the other envs. umpio's VM mounts none of your folders (`umpio doctor` checks).
 `isolation = "container"` leaves the VM's kernel as the boundary.
@@ -378,8 +384,12 @@ on a Linux host, unless gVisor is registered and the env sets `oci_runtime = "ru
 `container` every container is a VM, and the dev VM's only link is a tun device to its gate.
 
 Root in the dev container holds podman's default capabilities only, on every runtime, so it
-can't open raw sockets or make device nodes. Docker adds sudo's audit capability, and Apple
-adds the tun device's. With `sudo = false` (podman and Docker) the env's user has no way to
+can't open raw sockets or make device nodes. Every runtime adds the capability for its tun
+device, which works in the dev container's own network namespace, and Docker adds sudo's audit
+capability. In umpio's VM a policy module of umpio's lets SELinux's `container_t` open the tun
+device, which only the gate and the dev container are given. On a Linux host that enforces
+SELinux, umpio leaves the policy as it is, so the gate and a dev container under
+`isolation = "container"` run as `container_engine_t`, which is looser. With `sudo = false` (podman and Docker) the env's user has no way to
 root, because there is no sudo rule and the container runs with `no-new-privileges`. What umpio
 runs as root starts in root's own environment ([sudo](docs/configuration.md#sudo)), and the
 self-test fails an env where the user can change root's programs. An approved install runs its

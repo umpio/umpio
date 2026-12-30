@@ -12,7 +12,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shared::ctl::{GateCtl, VaultStatus};
-use shared::identity::{GATE_STATE_DIR, NAME, OPT_DIR, PROJECT_FILE, RUN_DIR, vars};
+use shared::identity::{GATE_STATE_DIR, LINK_DIR, NAME, OPT_DIR, PROJECT_FILE, RUN_DIR, vars};
 use shared::provision::Step;
 
 use crate::ca::EnvCa;
@@ -360,6 +360,24 @@ fn wait_until<T>(timeout: Duration, mut ready: impl FnMut() -> Option<T>) -> Res
     bail!("timed out after {}s", timeout.as_secs())
 }
 
+/// `v` with the dev container's end of its tun link: its address, and `how` it reaches the
+/// gate's ([`vars::NET`]).
+fn link_env(mut v: Vec<(String, String)>, how: &str) -> Vec<(String, String)> {
+    v.push((vars::NET.into(), how.into()));
+    v.push((vars::DEV_IP.into(), shared::LINK_DEV.to_string()));
+    v
+}
+
+/// SELinux's type for a crun container that opens the tun device on a Linux host that enforces
+/// SELinux, whose policy umpio leaves as it is: `container_t` may not open it, and
+/// `container_engine_t` may. umpio's VM has a module of umpio's for it
+/// (`machine::TUN_POLICY`).
+fn tun_label() -> Option<String> {
+    let enforcing = cfg!(target_os = "linux")
+        && std::fs::read_to_string("/sys/fs/selinux/enforce").is_ok_and(|e| e.trim() == "1");
+    enforcing.then(|| "label=type:container_engine_t".into())
+}
+
 fn static_dev_env(env: &str, gate_ip: Ipv4Addr) -> Vec<(String, String)> {
     let proxy = format!("http://{}:{}", shared::GATE_HOST, shared::PROXY_PORT);
     let no_proxy = format!("localhost,127.0.0.1,::1,{},{gate_ip}", shared::GATE_HOST);
@@ -624,7 +642,7 @@ impl<'a> Env<'a> {
 
     /// `cfg`, layered, compiled for an env in `state`.
     fn compiled(&self, cfg: EnvConfig, state: Option<EnvState>) -> Result<Plan> {
-        let gate = state.as_ref().map(|s| names::addrs(s.octet).gate);
+        let gate = state.as_ref().map(|_| shared::LINK_GATE);
         let compiled = compile(self.name, &cfg, gate, &azure::aliases(&cfg.workspace))?;
         for r in compiled.vault_refs() {
             secrets::check_vault_ref(&r)?;
@@ -879,7 +897,8 @@ pub fn ensure_vm(ctx: &Ctx) -> Result<()> {
             "umpio runs envs in its own VM, which mounts none of your folders: run `umpio setup`"
         );
     }
-    machine::start(&ctx.rt.bin, false)
+    machine::start(&ctx.rt.bin, false)?;
+    machine::current_policy(&ctx.paths, &ctx.rt.bin, false)
 }
 
 /// What the env's agents, repos and project need and its config doesn't say: asked on a
@@ -926,22 +945,29 @@ pub fn up(ctx: &Ctx, env: &str, opts: &UpOptions) -> Result<()> {
     let held = crate::progress::wait("starting the vault", || start_vault(ctx, &ids.vault))?;
     sync::rebind_running(ctx, Some(env), &held);
 
-    // On Apple the dev container's only link is the tun device to its gate: no env network.
-    let apple = rt.flavor == Flavor::Apple;
-    networks(ctx, env, &a, apple)?;
+    nat_network(
+        ctx,
+        &names::egress_net(env),
+        &a.egress_subnet,
+        &labels(env, "net"),
+        &names::gate(env),
+        &format!("{} up -e {env}", names::instance()),
+    )?;
     let fresh_work = ensure_volumes(ctx, env, &p, &state, &ids, &trust)?;
 
-    let gate = start_gate(ctx, env, &p, &state, &env_ca, &ids.gate)?;
-    // On Apple the dev container keeps its tun device when the gate restarts: the host link
-    // joins it to the new gate.
-    let restart = if gate != Launch::AlreadyRunning && !apple {
+    let bridged = bridged(rt, env);
+    let gate = start_gate(ctx, env, &p, &state, &env_ca, &ids.gate, bridged)?;
+    let restart = if gate != Launch::AlreadyRunning && bridged {
         Restart::Gate
     } else if stale_ca {
         Restart::Ca
     } else {
         Restart::No
     };
-    let dev = start_dev(ctx, env, &p, &state, &ids, restart)?;
+    let dev = start_dev(ctx, env, &p, &state, &ids, restart, bridged)?;
+    if gate == Launch::Created && !bridged {
+        drop_env_network(ctx, env)?;
+    }
     crate::autopull::started(&ctx.paths, env);
     drop(pulling);
     if state.dev_ca.as_deref() != Some(ca_sha.as_str()) {
@@ -1048,42 +1074,21 @@ fn egress_open(
     open
 }
 
-/// The env's networks: its internal one, made when missing (not on Apple, where the dev
-/// container's only link is its tun device), and the gate's NAT network.
-fn networks(ctx: &Ctx, env: &str, a: &names::Addrs, apple: bool) -> Result<()> {
-    let rt = &ctx.rt;
-    let new_net = !apple && !rt.network_exists(&names::internal_net(env));
-    if new_net
-        && let Some((holder, _)) = rt
-            .subnets()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|(_, s)| *s == a.subnet)
-    {
-        let me = names::instance();
-        bail!(
-            "network `{holder}` already uses this env's subnet {}: `{me} export -e {env}`, \
-             `{me} rm -e {env}` and `{me} import {env}.umpio.tar` move the env to a free one",
-            a.subnet
-        );
+/// Whether env `env`'s dev container was made before its tun link (by umpio 0.9.3 or older):
+/// it stays on the env's own network, which the gate joins, until `umpio up --recreate`.
+fn bridged(rt: &Runtime, env: &str) -> bool {
+    rt.flavor != Flavor::Apple
+        && rt
+            .container_state_label(&names::dev(env), names::LABEL_NET)
+            .is_some_and(|(_, net)| net.is_empty())
+}
+
+/// Remove the env's own network, which only a dev container made before its tun link was on.
+fn drop_env_network(ctx: &Ctx, env: &str) -> Result<()> {
+    let net = names::internal_net(env);
+    if ctx.rt.network_exists(&net) {
+        ctx.rt.run(["network", "rm", &net])?;
     }
-    if new_net {
-        rt.create_internal_network(
-            &names::internal_net(env),
-            &a.subnet,
-            &a.gateway.to_string(),
-            Some(&a.gate.to_string()),
-            &labels(env, "net"),
-        )?;
-    }
-    nat_network(
-        ctx,
-        &names::egress_net(env),
-        &a.egress_subnet,
-        &labels(env, "net"),
-        &names::gate(env),
-        &format!("{} up -e {env}", names::instance()),
-    )?;
     Ok(())
 }
 
@@ -1211,7 +1216,7 @@ fn restart_reviewed(
     ids: &ImageIds,
     opts: &UpOptions,
 ) -> Result<()> {
-    let apple = ctx.rt.flavor == Flavor::Apple;
+    let bridged = bridged(&ctx.rt, env);
     // Its agents and repos may need credentials too.
     ask_credentials(ctx, env)?;
     // The accepted settings reach the gate (policy, credentials, ports) and the runtime env.
@@ -1219,9 +1224,9 @@ fn restart_reviewed(
     *p = plan(ctx, env)?;
     sudo_enforceable(ctx, env, &p.cfg)?;
     let _restarting = crate::progress::waiting(&format!("starting `{env}` with them"));
-    if start_gate(ctx, env, p, state, env_ca, &ids.gate)? != Launch::AlreadyRunning {
-        let restart = if apple { Restart::No } else { Restart::Gate };
-        start_dev(ctx, env, p, state, ids, restart)?;
+    if start_gate(ctx, env, p, state, env_ca, &ids.gate, bridged)? != Launch::AlreadyRunning {
+        let restart = if bridged { Restart::Gate } else { Restart::No };
+        start_dev(ctx, env, p, state, ids, restart, bridged)?;
         after_start(ctx, env, p, state, !opts.no_selftest, opts.quiet)?;
     } else {
         sync::write_runtime_env(ctx, env, &p.compiled)?;
@@ -1657,10 +1662,8 @@ const VAULT_LOG_MB: u32 = 1;
 /// container) writes to the main process's output, which this bounds.
 const DEV_LOG_MB: u32 = 10;
 
-/// On Apple every env's link has the same two ends: the gate and the dev container meet only
-/// over their tun device.
-pub const APPLE_GATE_IP: &str = "169.254.1.1";
-pub const APPLE_DEV_IP: &str = "169.254.1.2";
+/// The device of the tun link, given to its crun ends (gVisor makes its own).
+const TUN_DEVICE: &str = "/dev/net/tun";
 /// Where the gate listens for its end of the tun link, published to the host.
 const APPLE_GATE_SOCKET: &str = shared::dir!(gate_net, "net.sock");
 /// Where the gate takes the links to the vault the watcher opens, published to the host.
@@ -1751,21 +1754,39 @@ fn set_env(env: &mut Vec<(String, String)>, key: &str, value: &str) {
     env.push((key.into(), value.into()));
 }
 
-fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
+/// The gate: on the env's NAT network, and the dev container's one link, a tun device whose
+/// socket is in the env's `link` volume (published to the host on Apple). With `bridged`, a
+/// dev container made before its tun link meets it on the env's own network instead.
+fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs, bridged: bool) -> RunSpec {
     let cfg = &p.cfg;
+    let (networks, gate_ip, subnet, dev_ip) = if bridged {
+        (
+            vec![
+                (names::internal_net(env), Some(a.gate)),
+                (names::egress_net(env), None),
+            ],
+            a.gate,
+            a.subnet.clone(),
+            a.dev,
+        )
+    } else {
+        (
+            vec![(names::egress_net(env), None)],
+            shared::LINK_GATE,
+            format!("{}/32", shared::LINK_DEV),
+            shared::LINK_DEV,
+        )
+    };
     let mut spec = RunSpec {
         name: names::gate(env),
         image: ctx.image("gate"),
         hostname: Some(format!("{env}-gate")),
-        networks: vec![
-            (names::internal_net(env), Some(a.gate)),
-            (names::egress_net(env), None),
-        ],
+        networks,
         env: vec![
             (vars::ENV.into(), env.into()),
-            (vars::GATE_IP.into(), a.gate.to_string()),
-            (vars::INTERNAL_SUBNET.into(), a.subnet.clone()),
-            (vars::DEV_IP.into(), a.dev.to_string()),
+            (vars::GATE_IP.into(), gate_ip.to_string()),
+            (vars::INTERNAL_SUBNET.into(), subnet),
+            (vars::DEV_IP.into(), dev_ip.to_string()),
             (
                 vars::TRANSPARENT.into(),
                 if cfg.transparent.unwrap_or(true) {
@@ -1806,14 +1827,6 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
         .map_or_else(String::new, |d| d.display().to_string());
     if ctx.rt.flavor == Flavor::Apple {
         let socks = link_sockets(ctx, env);
-        spec.networks = vec![(names::egress_net(env), None)];
-        set_env(&mut spec.env, vars::GATE_IP, APPLE_GATE_IP);
-        set_env(
-            &mut spec.env,
-            vars::INTERNAL_SUBNET,
-            &format!("{APPLE_DEV_IP}/32"),
-        );
-        set_env(&mut spec.env, vars::DEV_IP, APPLE_DEV_IP);
         set_env(&mut spec.env, vars::TUN_SOCKET, APPLE_GATE_SOCKET);
         // Apple keeps a container's output uncapped and only until it starts again: events go
         // to a capped file in the gate's volume, read by `umpio-gate events`.
@@ -1831,7 +1844,17 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs) -> RunSpec {
             (socks.uplink.display().to_string(), APPLE_GATE_UPLINK.into()),
             (socks.dial.display().to_string(), APPLE_GATE_DIAL.into()),
         ];
-    } else if ctx.rt.mounts_folders() {
+        return spec;
+    }
+    if !bridged {
+        spec.env
+            .push((vars::TUN_SOCKET.into(), shared::LINK_SOCKET.into()));
+        spec.mounts
+            .push((names::volume(env, "link"), LINK_DIR.into(), false));
+        spec.devices.push(TUN_DEVICE.into());
+        spec.security_opts.extend(tun_label());
+    }
+    if ctx.rt.mounts_folders() {
         // Only the env's own folder of the vault's sockets.
         spec.folder_mounts = vec![(names::vault_sockets(), env.into(), vault_dir)];
     } else {
@@ -1865,6 +1888,7 @@ fn start_gate(
     state: &EnvState,
     env_ca: &EnvCa,
     image_id: &str,
+    bridged: bool,
 ) -> Result<Launch> {
     let _waiting = crate::progress::waiting("starting the gate");
     let rt = &ctx.rt;
@@ -1878,7 +1902,8 @@ fn start_gate(
     // The vault makes the env's folder of sockets, which the gate mounts, as it binds the env.
     // With a running gate this comes before `apply_policy` (`sync::bind_vault`).
     sync::bind_vault(ctx, env, state, &p.compiled)?;
-    let launch = start_or_create(ctx, &gate_spec(ctx, env, p, &a), image_id, None)?;
+    let spec = gate_spec(ctx, env, p, &a, bridged);
+    let launch = start_or_create(ctx, &spec, image_id, None)?;
     let gs = wait_until(Duration::from_secs(20), || ctl::gate_status(rt, env).ok())
         .with_context(|| format!("gate for `{env}` did not come up (see `umpio logs -e {env}`)"))?;
     if gs.ca_pem_sha256 != Some(env_ca.pem_sha256()) {
@@ -1953,7 +1978,10 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         // tools image makes the container's spec stale.
         labels: [
             labels(env, "dev"),
-            vec![(shared::label!("tools").into(), tools_id.into())],
+            vec![
+                (shared::label!("tools").into(), tools_id.into()),
+                (names::LABEL_NET.into(), "tun".into()),
+            ],
         ]
         .concat(),
         ..Default::default()
@@ -2010,7 +2038,6 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
             }
         }
     }
-    let a = names::addrs(state.octet);
     let gvisor = cfg.isolation(&ctx.global) == Isolation::Gvisor;
     let runsc = if gvisor {
         let missing = cfg
@@ -2021,19 +2048,25 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
                  \"container\"`"
                     .into()
             });
-        Some(ctx.global.gvisor.clone().context(missing)?)
+        let gvisor = ctx.global.gvisor.as_deref().context(missing)?;
+        Some(crate::machine::link_runtime(&ctx.paths, gvisor))
     } else {
         cfg.resources.oci_runtime.clone()
     };
     if gvisor && (cfg.resources.memory.is_some() || cfg.resources.cpus.is_some()) {
         crate::progress::warn("memory and CPU limits don't apply to gVisor envs (rootless podman)");
     }
+    // No network: its only link is the tun device `sandbox net` makes and connects to the
+    // gate's socket, which init.sh writes the resolver and `gate` for.
+    base.mounts
+        .push((names::volume(env, "link"), LINK_DIR.into(), true));
+    if !gvisor {
+        base.devices.push(TUN_DEVICE.into());
+    }
     Ok(RunSpec {
         hostname: Some(env.into()),
-        networks: vec![(names::internal_net(env), Some(a.dev))],
-        dns: vec![a.gate.to_string()],
-        add_hosts: vec![(shared::GATE_HOST.into(), a.gate.to_string())],
-        env: static_dev_env(env, a.gate),
+        networks: vec![("none".into(), None)],
+        env: link_env(static_dev_env(env, shared::LINK_GATE), "connect"),
         memory: cfg.resources.memory.clone().filter(|_| !gvisor),
         cpus: cfg.resources.cpus.filter(|_| !gvisor),
         oci_runtime: runsc,
@@ -2041,7 +2074,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         security_opts: if gvisor {
             vec!["label=disable".into()]
         } else {
-            Vec::new()
+            tun_label().into_iter().collect()
         },
         id_map: dev_id_map(rt, state.octet),
         log_mb: Some(DEV_LOG_MB),
@@ -2098,12 +2131,13 @@ fn docker_inside(spec: &mut RunSpec, env: &str, flavor: Flavor, gvisor: bool) {
         spec.oci_runtime = spec
             .oci_runtime
             .as_deref()
-            .map(crate::machine::docker_wrapper);
+            .map(|r| crate::machine::Wrapper::Docker.at(r));
     } else if flavor == Flavor::Apple {
         spec.kernel_args.push("sysctl.net.ipv4.ip_forward=1".into());
     } else if flavor == Flavor::Podman {
         spec.security_opts
             .push("unmask=/sys/fs/cgroup:/proc/sys".into());
+        spec.security_opts.retain(|o| !o.starts_with("label=type:"));
         spec.security_opts
             .push("label=type:container_engine_t".into());
     }
@@ -2232,8 +2266,8 @@ fn docker_runs(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Result<()> {
 
 /// The dev container's capabilities, every other one dropped: podman's default set, which is
 /// what init.sh, sudo and sshd need, whatever the runtime's own config would add (Docker's adds
-/// MKNOD and NET_RAW). AUDIT_WRITE on Docker, where root is the kernel's and sudo warns on every
-/// command without it; NET_ADMIN on Apple for the tun device.
+/// MKNOD and NET_RAW), and NET_ADMIN for its tun device, in its own network namespace.
+/// AUDIT_WRITE on Docker, where root is the kernel's and sudo warns on every command without it.
 fn dev_caps(flavor: Flavor) -> Vec<String> {
     [
         "CHOWN",
@@ -2241,6 +2275,7 @@ fn dev_caps(flavor: Flavor) -> Vec<String> {
         "FOWNER",
         "FSETID",
         "KILL",
+        "NET_ADMIN",
         "NET_BIND_SERVICE",
         "SETFCAP",
         "SETGID",
@@ -2250,7 +2285,6 @@ fn dev_caps(flavor: Flavor) -> Vec<String> {
     ]
     .into_iter()
     .chain((flavor == Flavor::Docker).then_some("AUDIT_WRITE"))
-    .chain((flavor == Flavor::Apple).then_some("NET_ADMIN"))
     .map(String::from)
     .collect()
 }
@@ -2260,15 +2294,12 @@ fn dev_caps(flavor: Flavor) -> Vec<String> {
 /// only link is the tun device `sandbox` makes on the published socket.
 fn apple_dev_spec(ctx: &Ctx, env: &str, cfg: &EnvConfig, base: RunSpec) -> RunSpec {
     let dev_sock = link_sockets(ctx, env).dev;
-    let gate_ip: Ipv4Addr = APPLE_GATE_IP.parse().unwrap_or(Ipv4Addr::UNSPECIFIED);
-    let mut env_vars = static_dev_env(env, gate_ip);
-    env_vars.push((vars::NET.into(), "tun".into()));
-    env_vars.push((vars::DEV_IP.into(), APPLE_DEV_IP.into()));
+    let mut env_vars = link_env(static_dev_env(env, shared::LINK_GATE), "listen");
     // Apple keeps the container's output uncapped: init.sh closes it once ready.
     env_vars.push((vars::OUTPUT.into(), "startup".into()));
     RunSpec {
         networks: vec![("none".into(), None)],
-        dns: vec![APPLE_GATE_IP.into()],
+        dns: vec![shared::LINK_GATE.to_string()],
         env: env_vars,
         published_sockets: vec![(dev_sock.display().to_string(), APPLE_DEV_SOCKET.into())],
         // The VM's console is logged uncapped on the host: the kernel writes to it only what
@@ -2292,8 +2323,9 @@ fn apple_dev_spec(ctx: &Ctx, env: &str, cfg: &EnvConfig, base: RunSpec) -> RunSp
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Restart {
     No,
-    /// The gate (re)started: until the dev container restarts, its network stack keeps
-    /// reaching for the gate it started with, at the same address, and gets nothing.
+    /// The gate (re)started, and the dev container is on the env's network (made before its
+    /// tun link): until it restarts, its network stack keeps reaching for the gate it started
+    /// with, at the same address, and gets nothing. Its tun device connects to the new gate.
     Gate,
     /// It started with an older env CA: init.sh puts the tools volume's in its trust stores
     /// at start.
@@ -2308,6 +2340,7 @@ fn start_dev(
     state: &EnvState,
     ids: &ImageIds,
     restart: Restart,
+    bridged: bool,
 ) -> Result<Launch> {
     let rt = &ctx.rt;
     let helper_new = crate::progress::wait("starting the env's mounts", || {
@@ -2359,7 +2392,7 @@ fn start_dev(
             rt.run(["start", &names::dev(env)])?;
             launch = Launch::Started;
         }
-        if rt.flavor == Flavor::Docker && p.cfg.transparent.unwrap_or(true) {
+        if bridged && rt.flavor == Flavor::Docker && p.cfg.transparent.unwrap_or(true) {
             rt.run([
                 "run",
                 "--rm",
@@ -2467,7 +2500,7 @@ fn after_start(
 
 /// The isolation self-test; a dev container that fails it is stopped.
 fn check_isolation(ctx: &Ctx, env: &str) -> Result<()> {
-    let report = selftest(ctx, env, None)?;
+    let report = selftest(ctx, env)?;
     if !report.ok {
         ctx.rt.run(["stop", "-t", "2", &names::dev(env)]).ok();
         bail!(
@@ -2508,14 +2541,10 @@ impl SelftestReport {
     }
 }
 
-pub fn selftest(ctx: &Ctx, env: &str, probe: Option<&str>) -> Result<SelftestReport> {
+pub fn selftest(ctx: &Ctx, env: &str) -> Result<SelftestReport> {
     let mut args = exec(&names::dev(env))
         .user(UID)
         .argv([shared::SANDBOX, "selftest", "--json"]);
-    if let Some(p) = probe {
-        args.push("--probe".into());
-        args.push(p.into());
-    }
     // What the container was made with, not what the config says now: a change waits for
     // `up --recreate`.
     if made_without_sudo(&ctx.rt, env) == Some(true) {
@@ -2913,8 +2942,10 @@ mod tests {
             for extra in ["MKNOD", "NET_RAW", "SYS_ADMIN", "SYS_PTRACE"] {
                 assert!(!caps.iter().any(|c| c == extra), "{flavor:?} has {extra}");
             }
-            let tun = caps.iter().any(|c| c == "NET_ADMIN");
-            assert_eq!(tun, flavor == Flavor::Apple, "{flavor:?}");
+            assert!(
+                caps.iter().any(|c| c == "NET_ADMIN"),
+                "{flavor:?}: its tun device"
+            );
             // sudo's audit record: only Docker's root is the kernel's.
             let audit = caps.iter().any(|c| c == "AUDIT_WRITE");
             assert_eq!(audit, flavor == Flavor::Docker, "{flavor:?}");
@@ -2981,6 +3012,64 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_dev_container_reaches_the_gate_only_over_its_tun_link() {
+        let podman = Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: Some(crate::machine::name().into()),
+            api: None,
+        };
+        let (gv, cr) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let ctx_with = |dir: &Path, text: &str| {
+            let mut ctx = with_env(dir, text);
+            ctx.rt = podman.clone();
+            ctx.global.gvisor = Some(crate::machine::runsc_path());
+            ctx
+        };
+        let state = EnvState::fresh(7, None);
+        let link = names::volume("web", "link");
+        let has_link = |mounts: &[(String, String, bool)], ro: bool| {
+            mounts.contains(&(link.clone(), LINK_DIR.into(), ro))
+        };
+
+        let ctx = ctx_with(gv.path(), "");
+        let p = plan(&ctx, "web").unwrap();
+        let gvisor = dev_spec(&ctx, "web", &p, &state, "tools").unwrap();
+        assert_eq!(gvisor.networks, [("none".to_string(), None)]);
+        assert!(has_link(&gvisor.mounts, true), "read-only");
+        assert!(gvisor.env.contains(&(vars::NET.into(), "connect".into())));
+        assert!(gvisor.devices.is_empty(), "gVisor makes its own tun device");
+        assert!(
+            gvisor
+                .labels
+                .contains(&(names::LABEL_NET.into(), "tun".into()))
+        );
+        let crun_ctx = ctx_with(cr.path(), "isolation = \"container\"\n");
+        let crun_plan = plan(&crun_ctx, "web").unwrap();
+        let crun = dev_spec(&crun_ctx, "web", &crun_plan, &state, "tools").unwrap();
+        assert_eq!(crun.devices, [TUN_DEVICE]);
+
+        let a = names::addrs(7);
+        let gate = gate_spec(&ctx, "web", &p, &a, false);
+        assert_eq!(gate.networks, [(names::egress_net("web"), None)]);
+        assert!(has_link(&gate.mounts, false));
+        assert_eq!(gate.devices, [TUN_DEVICE]);
+        for (k, v) in [
+            (vars::TUN_SOCKET, shared::LINK_SOCKET.to_string()),
+            (vars::GATE_IP, shared::LINK_GATE.to_string()),
+            (vars::DEV_IP, shared::LINK_DEV.to_string()),
+        ] {
+            assert!(gate.env.contains(&(k.into(), v.clone())), "{k}={v}");
+        }
+        // A dev container made before its tun link meets the gate on the env's network.
+        let old = gate_spec(&ctx, "web", &p, &a, true);
+        assert_eq!(old.networks[0], (names::internal_net("web"), Some(a.gate)));
+        assert!(!old.env.iter().any(|(k, _)| k == vars::TUN_SOCKET));
+        assert!(old.devices.is_empty() && !has_link(&old.mounts, false));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_docker_env_holds_every_capability_and_its_store_inside_its_isolation() {
         let dir = tempfile::tempdir().unwrap();
         let podman = Runtime {
@@ -3021,7 +3110,7 @@ mod tests {
         assert_eq!(docker(&gvisor), all);
         assert_eq!(
             gvisor.oci_runtime,
-            Some(crate::machine::docker_wrapper(&crate::machine::runsc_path()))
+            Some(crate::machine::Wrapper::Docker.at(&crate::machine::runsc_path()))
         );
         let plain = spec_on(podman.clone(), "docker = true\nisolation = \"container\"\n");
         assert_eq!(docker(&plain), all);
@@ -3049,7 +3138,10 @@ mod tests {
         // Without it, the spec is the one it was.
         let none = spec_on(podman, "");
         assert_eq!(docker(&none), (false, false, false, false, false));
-        assert_eq!(none.oci_runtime, Some(crate::machine::runsc_path()));
+        assert_eq!(
+            none.oci_runtime,
+            Some(crate::machine::Wrapper::Link.at(&crate::machine::runsc_path()))
+        );
     }
 
     #[cfg(unix)]

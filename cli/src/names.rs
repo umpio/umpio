@@ -72,6 +72,9 @@ pub const LABEL_SUDO: &str = shared::label!("sudo");
 pub const LABEL_DOCKER: &str = shared::label!("docker");
 /// On a dev container whose shares volume takes mounts made in it later: `on`.
 pub const LABEL_MOUNTS: &str = shared::label!("mounts");
+/// On a dev container whose one link is its tun device: `tun`. One without it was made on the
+/// env's own network (`env::bridged`).
+pub const LABEL_NET: &str = shared::label!("net");
 
 /// The env's dev container, and its ssh host alias.
 pub fn dev(env: &str) -> String {
@@ -95,6 +98,7 @@ pub fn mounts(env: &str) -> String {
     format!("{}-{env}-mounts", instance())
 }
 
+/// The network of a dev container made before its tun link, and its gate.
 pub fn internal_net(env: &str) -> String {
     format!("{}-{env}", instance())
 }
@@ -108,16 +112,16 @@ pub fn volume(env: &str, what: &str) -> String {
 }
 
 /// Every volume an env may have, by what it holds: removing an env removes each.
-pub const VOLUMES: [&str; 7] = [
-    "tools", "gate", "work", "home", "shares", "served", "docker",
+pub const VOLUMES: [&str; 8] = [
+    "tools", "gate", "work", "home", "shares", "served", "docker", "link",
 ];
 
-/// Addresses inside an env's /24.
+/// An env's subnets and, on its own network, the addresses of a dev container made before
+/// its tun link and of its gate.
 pub struct Addrs {
     pub subnet: String,
-    /// The subnet of the env's NAT network on Apple.
+    /// The subnet of the gate's NAT network.
     pub egress_subnet: String,
-    pub gateway: Ipv4Addr,
     pub gate: Ipv4Addr,
     pub dev: Ipv4Addr,
 }
@@ -126,7 +130,6 @@ pub fn addrs(octet: u8) -> Addrs {
     Addrs {
         subnet: format!("10.213.{octet}.0/24"),
         egress_subnet: format!("10.212.{octet}.0/24"),
-        gateway: Ipv4Addr::new(10, 213, octet, 1),
         gate: Ipv4Addr::new(10, 213, octet, 2),
         dev: Ipv4Addr::new(10, 213, octet, 3),
     }

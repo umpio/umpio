@@ -21,6 +21,9 @@ release may break.
   problem was one red.
 - umpio's VM runs gVisor release-20261229.0 (was 20261019.0), which `umpio setup` installs and
   `umpio doctor` asks for. An env moves to it at `umpio up --recreate`.
+- Every env's dev container has no network card: its one link is a tun device to its gate, as
+  on Apple's `container`. A dev container made by an older umpio moves to it at
+  `umpio up --recreate`.
 
 ### Deprecated
 

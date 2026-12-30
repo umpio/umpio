@@ -20,20 +20,25 @@ pw() { awk -F: -v u="$USER_UID" -v f="$1" '$3==u{print $f; exit}' /etc/passwd 2>
 
 mkdir -p /etc/umpio
 
-# --- tun link: an env without a network card reaches the gate over a socket the host joins --
-if [ "${UMPIO_NET:-}" = tun ]; then
-  UMPIO_GATE_IP="${UMPIO_GATE_IP:-169.254.1.1}"
-  NET_SOCK="${UMPIO_NET_SOCKET:-/run/umpio-net/net.sock}"
-  rm -f "$NET_SOCK"
-  mkdir -p /run/umpio
-  "$T/bin/sandbox" net --socket "$NET_SOCK" </dev/null >/run/umpio/net.log 2>&1 &
-  i=0
-  while [ ! -S "$NET_SOCK" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-  if [ ! -S "$NET_SOCK" ]; then
-    log "warning: the tun link did not start; this env has no network"
-    head -c 4096 /run/umpio/net.log >&2
-  fi
-fi
+# --- tun link: the env has no network card; its only link is a tun device to the gate -----
+# `connect`: to the gate's socket in the link volume; `listen`: on one the host joins (Apple),
+# as `tun` does, which an older umpio set there.
+case "${UMPIO_NET:-}" in
+  connect | listen | tun)
+    UMPIO_GATE_IP="${UMPIO_GATE_IP:-169.254.1.1}"
+    mkdir -p /run/umpio
+    rm -f /run/umpio/net-up
+    if [ "$UMPIO_NET" = connect ]; then NET_ARGS=; else NET_ARGS=--listen; fi
+    # shellcheck disable=SC2086 # one flag or none
+    "$T/bin/sandbox" net $NET_ARGS </dev/null >/run/umpio/net.log 2>&1 &
+    i=0
+    while [ ! -f /run/umpio/net-up ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ ! -f /run/umpio/net-up ]; then
+      log "warning: the tun link did not start; this env has no network"
+      head -c 4096 /run/umpio/net.log >&2
+    fi
+    ;;
+esac
 
 # --- resolver: the gate is the only DNS server -------------------------------------------
 if [ -n "${UMPIO_GATE_IP:-}" ]; then

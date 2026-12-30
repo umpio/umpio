@@ -62,6 +62,13 @@ days before its two years end. The gate takes `host.docker.internal`, the sandbo
 your machine, from the runtime (podman's and Docker's hosts files, Apple's gateway) and never
 from DNS.
 
+The dev container has no network card on any runtime. Its one interface is a tun device, whose
+packets go over a unix socket to the gate's own tun device. With podman and Docker, the gate's
+socket is in the env's `link` volume, which the dev container mounts read-only. The gate is
+169.254.1.1 and the dev container is 169.254.1.2, and the gate takes from the link only IPv4
+packets from that address. A dev container made by an older umpio stays on the env's own
+network until `umpio up --recreate`.
+
 Behind a company proxy, the gate and the vault dial through it, with a tunnel (`CONNECT`) for
 HTTPS and other TCP and the absolute form for plain HTTP. Your machine, private addresses and
 what `no_proxy` names go direct ([company proxy](configuration.md#company-proxy)).
@@ -134,10 +141,9 @@ runs, and `umpio up` asks first.
 ### Apple's `container`
 
 On Apple's `container`, every container is a VM of its own, so `isolation` has nothing to
-choose. The dev VM has no network card, because Apple's host-only networks reach every service
-on the Mac. Its one interface is a tun device, and the watcher carries that device's packets
-over published sockets to the gate. The gate is 169.254.1.1 and the dev container is
-169.254.1.2. Without the watcher, the env is cut off.
+choose. Two VMs can't share a socket, so the watcher joins the dev VM's published tun socket to
+the gate's. Without the watcher, the env is cut off. The dev VM gets none of Apple's networks
+either, because Apple's host-only networks reach every service on the Mac.
 
 The gate is alone on the env's NAT network, which is in 10.212.0.0/16 (the vault's network is
 10.212.0.0/24). The gate reaches the vault through a socket that the watcher joins to the
