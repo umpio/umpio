@@ -930,7 +930,8 @@ fn policy_record(paths: &crate::paths::Paths) -> PathBuf {
 
 /// Install [`TUN_POLICY`] in umpio's VM where this umpio hasn't yet, or with `again` (a new
 /// VM): a call into the VM once per change of the policy. A VM without SELinux (WSL's) takes
-/// none.
+/// none: WSL's kernel has the `/sys/fs/selinux` folder with SELinux off, so only a mounted
+/// selinuxfs (its `enforce`) says it is on.
 pub fn current_policy(paths: &crate::paths::Paths, bin: &str, again: bool) -> Result<()> {
     let record = policy_record(paths);
     if !again && std::fs::read_to_string(&record).is_ok_and(|p| p == TUN_POLICY) {
@@ -940,7 +941,7 @@ pub fn current_policy(paths: &crate::paths::Paths, bin: &str, again: bool) -> Re
         ssh(
             bin,
             &format!(
-                "[ -d /sys/fs/selinux ] || exit 0; d=$(mktemp -d); \
+                "[ -e /sys/fs/selinux/enforce ] || exit 0; d=$(mktemp -d); \
                  printf '%s\\n' {} >\"$d/{TUN_MODULE}.cil\" && sudo semodule -i \"$d/{TUN_MODULE}.cil\"; \
                  r=$?; rm -rf \"$d\"; exit $r",
                 crate::text::sh_quote(TUN_POLICY)

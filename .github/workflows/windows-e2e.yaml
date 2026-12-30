@@ -242,13 +242,14 @@ jobs:
       - run: ./target/debug/umpio setup --runtime podman --yes
         timeout-minutes: 15
       - run: ./target/debug/umpio doctor
-      # Each command the tests run has 10 minutes (`DEADLINE` in mounts.rs).
-      - name: Mounted folders
-        timeout-minutes: 30
-        run: cargo test -p cli --test mounts -- --ignored --nocapture --test-threads=1
-      - name: Docker inside
-        timeout-minutes: 30
-        run: cargo test -p cli --test docker -- --ignored --nocapture
+      # Each command the tests run has 10 minutes (`DEADLINE` in mounts.rs). One cargo run: a
+      # later one would build umpio.exe again (build.rs watches frontend/dist, which isn't built
+      # here), and Windows refuses to replace it while the watcher the first tests left runs it.
+      - name: Mounted folders and Docker inside
+        timeout-minutes: 60
+        run: >-
+          cargo test -p cli --test mounts --test docker -- --ignored --nocapture
+          --test-threads=1
       - name: What the watcher said, when a check failed
         if: failure()
         run: |
