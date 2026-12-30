@@ -8,8 +8,6 @@
 //! and its denial of a host the env doesn't allow, an image for another platform refused in
 //! one line, and images kept across `up --recreate`.
 
-#![cfg(unix)]
-
 use std::process::{Command, Output, Stdio};
 
 const UMPIO: &str = env!("CARGO_BIN_EXE_umpio");

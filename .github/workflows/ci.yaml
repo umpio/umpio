@@ -395,6 +395,9 @@ jobs:
       # sudo = false: no-new-privileges on this runtime, and the CLI's root work on root's PATH.
       - name: No root with sudo off
         run: cargo test -p cli --test sudo -- --ignored --nocapture
+      # Docker inside an env, or on Docker without Sysbox the CLI's refusal.
+      - name: Docker inside
+        run: cargo test -p cli --test docker -- --ignored --nocapture
       - name: Remember the pass
         if: github.event_name == 'pull_request'
         run: mkdir -p .passed && echo ok >.passed/ok
@@ -411,8 +414,8 @@ jobs:
           $rt network inspect umpio-dev-ci-out || true
           $rt info 2>/dev/null | grep -i -E 'networkbackend|pasta|slirp|rootless' || true
 
-  # Mounted folders on Windows (windows-e2e.yaml), beside the Rust jobs rather than after
-  # them: it is the longest job.
+  # Mounted folders and Docker inside on Windows, under WSL2 and Hyper-V (windows-e2e.yaml),
+  # beside the Rust jobs rather than after them: it is the longest job.
   windows:
     name: E2E (windows)
     needs: changes
