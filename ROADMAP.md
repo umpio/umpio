@@ -16,6 +16,9 @@ Roughly in order; intent, not a schedule. What shipped is in [CHANGELOG.md](CHAN
 - **Install windows bound to the installer:** a per-run proxy credential, so other processes
   can't use the window.
 - **Docker without Sysbox removed in 0.10,** with `[resources] oci_runtime`.
+- **`NET_ADMIN` only while the link comes up:** the dev container needs it to make its tun
+  device and keeps it after. A helper in its network namespace could make the device and hand
+  it over, so root in the env holds no netfilter or routing of its own.
 - **Container hardening:** `nosuid,nodev` mounts; tunnel rules check the SNI inside the tunnel;
   client credentials stripped on every host.
 - **Plain HTTP inside a CONNECT** inspected as the gate inspects HTTP, instead of denied with

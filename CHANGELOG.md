@@ -21,14 +21,14 @@ release may break.
   problem was one red.
 - umpio's VM runs gVisor release-20261229.0 (was 20261019.0), which `umpio setup` installs and
   `umpio doctor` asks for. An env moves to it at `umpio up --recreate`.
-- Every env's dev container has no network card: its one link is a tun device to its gate, as
-  on Apple's `container`. A dev container made by an older umpio moves to it at
-  `umpio up --recreate`.
+- Every env's dev container has no network card: its one link is a tun device to its gate
+  (`umpio up --recreate` moves an older one). A runsc registered in Docker needs
+  `--network=none` and `--host-uds=open` in its `runtimeArgs`.
 
 ### Deprecated
 
 - Docker without Sysbox as a runtime: `umpio setup` offers it only to a machine already on it,
-  `umpio up` says so once, and 0.10 removes it ([moving an env](https://github.com/umpio/umpio/blob/main/docs/guides/moving-envs.md)).
+  `umpio up` says so, and 0.10 removes it ([moving to another runtime](https://github.com/umpio/umpio/blob/main/docs/guides/moving-envs.md#to-another-runtime)).
 
 ### Fixed
 

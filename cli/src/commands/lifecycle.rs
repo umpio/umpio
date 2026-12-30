@@ -18,6 +18,12 @@ pub fn sudo(name: &str, on: bool) -> Result<ExitCode> {
     if !on && !env::sudo_off_enforced(&ctx.rt) {
         bail!("{}", env::SUDO_OFF_ON_APPLE);
     }
+    if !on && env::layered(&ctx, name)?.docker(&ctx.global) {
+        bail!(
+            "env `{name}` has Docker on, and Docker's socket is root in the env: \
+             `umpio docker off -e {name}` first"
+        );
+    }
     let mut f = EnvFile::load(&ctx.paths, name)?;
     let below_off = ctx.global.sudo == Some(false)
         || crate::project::accepted(&ctx, name).is_some_and(|(_, p)| p.sudo == Some(false));

@@ -226,6 +226,7 @@ fn vault_spec(ctx: &Ctx) -> RunSpec {
         restart: Some("on-failure".into()),
         labels: labels("", "vault"),
         log_mb: Some(VAULT_LOG_MB),
+        security_opts: link_label().into_iter().collect(),
         ..Default::default()
     };
     // A company proxy on this machine (px) is `host.docker.internal` to the vault's mints too,
@@ -368,11 +369,12 @@ fn link_env(mut v: Vec<(String, String)>, how: &str) -> Vec<(String, String)> {
     v
 }
 
-/// SELinux's type for a crun container that opens the tun device on a Linux host that enforces
-/// SELinux, whose policy umpio leaves as it is: `container_t` may not open it, and
-/// `container_engine_t` may. umpio's VM has a module of umpio's for it
+/// SELinux's type for the gate, a crun dev container and the vault on a Linux host that enforces
+/// SELinux, whose policy umpio leaves as it is: `container_t` may not open the tun device, and
+/// `container_engine_t` may, but may connect only to a socket of its own type, so the vault the
+/// gate connects to runs as it too. umpio's VM has a module of umpio's instead
 /// (`machine::TUN_POLICY`).
-fn tun_label() -> Option<String> {
+fn link_label() -> Option<String> {
     let enforcing = cfg!(target_os = "linux")
         && std::fs::read_to_string("/sys/fs/selinux/enforce").is_ok_and(|e| e.trim() == "1");
     enforcing.then(|| "label=type:container_engine_t".into())
@@ -867,7 +869,29 @@ pub struct UpOptions {
 pub fn remove_dev(ctx: &Ctx, env: &str) -> Result<()> {
     // The VM first: with it stopped there is no container to see, so none would go.
     ensure_vm(ctx)?;
+    stop_dev(ctx, env)?;
     ctx.rt.remove_container(&names::dev(env))
+}
+
+/// How long a dev container with config `cfg` gets to stop: a Docker env's daemon stops its
+/// containers first, each within Docker's 10 seconds, so a database closes its files.
+fn stop_secs(ctx: &Ctx, cfg: Option<&EnvConfig>) -> u32 {
+    if cfg.is_some_and(|c| c.docker(&ctx.global)) {
+        15
+    } else {
+        5
+    }
+}
+
+/// Stop env `env`'s dev container if it runs, as [`down`] does, before it is removed.
+fn stop_dev(ctx: &Ctx, env: &str) -> Result<()> {
+    let dev = names::dev(env);
+    if ctx.rt.is_running(&dev) {
+        let e = Env::new(ctx, env);
+        ctx.rt
+            .stop_running_within(&dev, stop_secs(ctx, e.layered().ok()))?;
+    }
+    Ok(())
 }
 
 /// Discard the env's home volume, and the dev container that mounts it (a volume in use can't
@@ -879,6 +903,7 @@ pub fn reset_home(ctx: &Ctx, env: &str) -> Result<bool> {
     if !ctx.rt.volume_exists(&vol) {
         return Ok(false);
     }
+    stop_dev(ctx, env)?;
     ctx.rt.remove_container(&names::dev(env))?;
     ctx.rt.run(["volume", "rm", &vol])?;
     Ok(true)
@@ -1852,7 +1877,7 @@ fn gate_spec(ctx: &Ctx, env: &str, p: &Plan, a: &names::Addrs, bridged: bool) ->
         spec.mounts
             .push((names::volume(env, "link"), LINK_DIR.into(), false));
         spec.devices.push(TUN_DEVICE.into());
-        spec.security_opts.extend(tun_label());
+        spec.security_opts.extend(link_label());
     }
     if ctx.rt.mounts_folders() {
         // Only the env's own folder of the vault's sockets.
@@ -1946,6 +1971,31 @@ const INIT: [&str; 5] = [
     "/bin/sh",
     shared::dir!(opt, "init.sh"),
 ];
+
+/// Why a dev container can't reach its gate on `runsc`, a runsc whose flags umpio doesn't
+/// write: its one link, the gate's socket in the `link` volume, needs `--network=none` (for a
+/// loopback of its own) and `--host-uds=open`. Docker passes a runtime it registers the
+/// arguments daemon.json gives it (`runtimeArgs`).
+fn link_refused(rt: &Runtime, runsc: &str, gvisor: bool) -> Option<String> {
+    let flagged = |args: &[String]| {
+        crate::runtime::has_flag(args, "network", &["none"])
+            && crate::runtime::has_flag(args, "host-uds", &["open", "all"])
+    };
+    if rt.runtime_args(runsc).is_some_and(|a| flagged(&a)) {
+        return None;
+    }
+    let fix = if rt.flavor == Flavor::Docker {
+        format!("add them to `{runsc}`'s `runtimeArgs` in Docker's daemon.json")
+    } else if gvisor {
+        "`umpio setup` writes umpio's wrapper around it".into()
+    } else {
+        "leave out `[resources] oci_runtime`".into()
+    };
+    Some(format!(
+        "its dev container runs on {runsc}, and its one link to the gate needs runsc's \
+         `--network=none` and `--host-uds=open`: {fix}"
+    ))
+}
 
 fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) -> Result<RunSpec> {
     let rt = &ctx.rt;
@@ -2053,6 +2103,22 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
     } else {
         cfg.resources.oci_runtime.clone()
     };
+    // A runsc of the user's comes as it is, from config.toml's `gvisor` or the env's runtime.
+    let own = runsc.as_deref().filter(|r| {
+        if gvisor {
+            ctx.global.gvisor.as_deref() == Some(*r)
+        } else {
+            Path::new(r)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.contains("runsc"))
+        }
+    });
+    if let Some(r) = own
+        && let Some(why) = link_refused(&ctx.rt, r, gvisor)
+    {
+        bail!("env `{env}` can't start: {why}");
+    }
     if gvisor && (cfg.resources.memory.is_some() || cfg.resources.cpus.is_some()) {
         crate::progress::warn("memory and CPU limits don't apply to gVisor envs (rootless podman)");
     }
@@ -2074,7 +2140,7 @@ fn dev_spec(ctx: &Ctx, env: &str, p: &Plan, state: &EnvState, tools_id: &str) ->
         security_opts: if gvisor {
             vec!["label=disable".into()]
         } else {
-            tun_label().into_iter().collect()
+            link_label().into_iter().collect()
         },
         id_map: dev_id_map(rt, state.octet),
         log_mb: Some(DEV_LOG_MB),
@@ -2211,9 +2277,9 @@ pub fn plain_docker(ctx: &Ctx, cfg: &EnvConfig) -> bool {
 }
 
 /// What `up` and `setup` say on [`plain_docker`].
-pub const PLAIN_DOCKER: &str = "Docker without Sysbox stops running envs in umpio 0.10: `umpio \
-     setup --runtime podman` moves to podman, and \
-     https://github.com/umpio/umpio/blob/main/docs/guides/moving-envs.md moves your envs";
+pub const PLAIN_DOCKER: &str = "Docker without Sysbox stops running envs in umpio 0.10: export \
+     each env, then `umpio setup --runtime podman` and import it \
+     (https://github.com/umpio/umpio/blob/main/docs/guides/moving-envs.md#to-another-runtime)";
 
 /// The first gVisor release that keeps Docker's store on a volume whole: older ones end the
 /// env when an inner container renames one hard link onto another (gvisor#15751).
@@ -2221,7 +2287,8 @@ const DOCKER_GVISOR: &str = "20261229.0";
 
 /// Why Docker can't run inside env `env` as `cfg` has it, ending with what fixes it: with sudo
 /// off (the socket is root in the env), on Docker without Sysbox (a nested daemon there needs
-/// `--privileged`, root in Docker's VM), or on a gVisor of umpio's VM too old or not umpio's.
+/// `--privileged`, root in Docker's VM), or under a gVisor that isn't umpio's wrapper or is too
+/// old (umpio's VM's, or this machine's runsc under setup's wrapper).
 pub fn docker_refused(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Option<String> {
     if !cfg.sudo(&ctx.global) {
         return Some(format!(
@@ -2245,15 +2312,28 @@ pub fn docker_refused(ctx: &Ctx, env: &str, cfg: &EnvConfig) -> Option<String> {
              {w}: `umpio setup` writes it"
         ));
     }
-    let release = wrapper
-        .filter(|w| crate::machine::umpio_wrapper(w))
-        .map(|w| crate::machine::wrapper_release(w).unwrap_or("20261019.0"));
-    release.filter(|r| *r < DOCKER_GVISOR).map(|r| {
-        format!(
-            "it needs gVisor {DOCKER_GVISOR} or later, and umpio's VM has {r}: `umpio setup` \
-             installs it"
-        )
-    })
+    let w = wrapper?;
+    if crate::machine::umpio_wrapper(w) {
+        let r = crate::machine::wrapper_release(w).unwrap_or("20261019.0");
+        return (r < DOCKER_GVISOR).then(|| {
+            format!(
+                "it needs gVisor {DOCKER_GVISOR} or later, and umpio's VM has {r}: `umpio setup` \
+                 installs it"
+            )
+        });
+    }
+    // Setup's wrapper around this machine's own runsc, whichever release that is.
+    let r = crate::machine::local_release(&local);
+    if r.as_deref().is_some_and(|r| r >= DOCKER_GVISOR) {
+        return None;
+    }
+    let has = r.map_or("doesn't name its release".into(), |r| {
+        format!("is release {r}")
+    });
+    Some(format!(
+        "it needs gVisor {DOCKER_GVISOR} or later, and this machine's runsc {has}: install a \
+         newer one (https://gvisor.dev/docs/user_guide/install/)"
+    ))
 }
 
 /// Refuses to start env `env` with Docker inside where it can't run ([`docker_refused`]).
@@ -2609,10 +2689,10 @@ pub fn down_with(ctx: &Ctx, env: &str, work: Option<crate::used::Work>) -> Resul
             64 * 1024,
         );
     }
-    // A Docker env's daemon stops its containers first, each within Docker's 10 seconds.
-    let docker = e.layered().is_ok_and(|c| c.docker(&ctx.global));
-    let secs = if docker { 15 } else { 5 };
-    let mut was = e.runs(&dev) && ctx.rt.stop_running_within(&dev, secs)?;
+    let mut was = e.runs(&dev)
+        && ctx
+            .rt
+            .stop_running_within(&dev, stop_secs(ctx, e.layered().ok()))?;
     was |= e.runs(&gate) && ctx.rt.stop_running(&gate)?;
     crate::mounts::down(ctx, env)?;
     if ctx.rt.flavor == Flavor::Apple {
@@ -3188,6 +3268,64 @@ mod tests {
         let sysbox = crate::runtime::fake_docker(dir.path(), "sysbox-runc");
         let text = "docker = true\nisolation = \"container\"\n";
         assert_eq!(refused(sysbox, None, text), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_users_own_runsc_runs_a_dev_container_only_with_the_links_flags() {
+        let podman = Runtime {
+            bin: "podman".into(),
+            flavor: Flavor::Podman,
+            connection: None,
+            api: None,
+        };
+        let gvisor = link_refused(&podman, "/usr/bin/runsc", true).unwrap();
+        assert!(gvisor.contains("`umpio setup` writes"), "{gvisor}");
+        let oci = link_refused(&podman, "/usr/bin/runsc", false).unwrap();
+        assert!(oci.contains("leave out `[resources] oci_runtime`"), "{oci}");
+        let docker = |runtimes: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let rt = crate::runtime::fake_docker_with(dir.path(), "runc", runtimes);
+            link_refused(&rt, "runsc", true)
+        };
+        let flagged = r#"{"runsc":{"path":"/usr/bin/runsc","runtimeArgs":["--network=none","--host-uds","open"]}}"#;
+        assert_eq!(docker(flagged), None);
+        let bare = docker(r#"{"runsc":{"path":"/usr/bin/runsc"}}"#).unwrap();
+        assert!(
+            bare.contains("`runsc`'s `runtimeArgs` in Docker's daemon.json"),
+            "{bare}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn docker_inside_needs_this_machines_runsc_new_enough() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = with_env(dir.path(), "docker = true\n");
+        let local = ctx.paths.data.join(shared::identity::RUNSC_WRAPPER);
+        ctx.global.gvisor = Some(local.display().to_string());
+        std::fs::create_dir_all(&ctx.paths.data).unwrap();
+        let runsc = dir.path().join("runsc");
+        let wrapper = crate::machine::runsc_wrapper(
+            &runsc.display().to_string(),
+            crate::machine::Wrapper::Bridged,
+        );
+        std::fs::write(&local, wrapper).unwrap();
+        let refused = |release: &str| {
+            let script = format!("#!/bin/sh\necho 'runsc version release-{release}'\n");
+            std::fs::write(&runsc, script).unwrap();
+            std::fs::set_permissions(&runsc, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let cfg = plan(&ctx, "web").unwrap().cfg;
+            docker_refused(&ctx, "web", &cfg)
+        };
+        let old = refused("20261019.0").unwrap();
+        assert!(
+            old.contains("this machine's runsc is release 20261019.0"),
+            "{old}"
+        );
+        assert_eq!(refused(DOCKER_GVISOR), None);
+        assert_eq!(refused("20270101.0"), None);
     }
 
     #[test]

@@ -49,7 +49,8 @@ Containerfile  gate / vault / tools images from one static (musl) build stage
   published sockets. The dev holds `NET_ADMIN`; under crun it gets `/dev/net/tun`, which
   SELinux's `container_t` may not open: umpio's VM gets a policy module
   (`machine::TUN_POLICY`), a Linux host enforcing SELinux gives `container_engine_t`
-  (`env::tun_label`). Under gVisor it runs on the link wrapper (`machine::Wrapper`:
+  (`env::link_label`) to the gate, a crun dev and the vault the gate connects to. A runsc of
+  the user's runs a dev only with those two flags (`env::link_refused`). Under gVisor it runs on the link wrapper (`machine::Wrapper`:
   `--network=none` for its own loopback, `--host-uds=open` for the socket). A dev container an
   older umpio made (no `umpio.net` label) keeps its card and the env's internal network
   (`env::bridged`) until `up --recreate`; nothing recreates it unasked.

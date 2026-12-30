@@ -449,8 +449,6 @@ pub fn configured(global: &config::GlobalConfig) -> Option<Flavor> {
     }
 }
 
-/// What setup says once envs run on Docker, where setup adds no VM and no gVisor of its
-/// own: which kernel a dev container is on, and the one way to put gVisor under it.
 /// Where Sysbox, which Docker needs to run envs, is installed from.
 const SYSBOX_URL: &str = "https://github.com/nestybox/sysbox#installation";
 

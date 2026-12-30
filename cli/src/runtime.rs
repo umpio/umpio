@@ -1137,6 +1137,24 @@ impl Runtime {
         sysbox
     }
 
+    /// The arguments Docker passes the runtime it registered as `name` (daemon.json's
+    /// `runtimeArgs`); `None` off Docker or for a runtime Docker doesn't know.
+    pub fn runtime_args(&self, name: &str) -> Option<Vec<String>> {
+        if self.flavor != Flavor::Docker {
+            return None;
+        }
+        let out = self.run(["info", "--format", "{{json .Runtimes}}"]).ok()?;
+        let runtimes: serde_json::Value = serde_json::from_str(out.trim()).ok()?;
+        let args = runtimes.get(name)?.get("runtimeArgs");
+        Some(
+            args.and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.as_str().map(String::from))
+                .collect(),
+        )
+    }
+
     /// Run `script` with `sh -c` in the mount namespace containers start from: rootless
     /// podman's own (where it runs rootless), or Docker's daemon's, from a privileged
     /// container of `image` (which has `nsenter` and `pidof`); its stdout. Only where
@@ -2031,12 +2049,42 @@ pub fn calls(dir: &std::path::Path) -> Vec<String> {
     text.lines().map(str::to_string).collect()
 }
 
+/// Whether command line `args` sets flag `name` to one of `values`, as Go's flags take it:
+/// `--name=value` or `--name value`, with one dash or two.
+pub fn has_flag(args: &[String], name: &str, values: &[&str]) -> bool {
+    args.iter().enumerate().any(|(i, a)| {
+        let Some(a) = a.strip_prefix('-') else {
+            return false;
+        };
+        let a = a.strip_prefix('-').unwrap_or(a);
+        match a.split_once('=') {
+            Some((n, v)) => n == name && values.contains(&v),
+            None => {
+                a == name
+                    && args
+                        .get(i + 1)
+                        .is_some_and(|v| values.contains(&v.as_str()))
+            }
+        }
+    })
+}
+
 /// Docker in `dir` whose default runtime is `runtime`, as `info` answers.
 #[cfg(all(test, unix))]
 pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
+    fake_docker_with(dir, runtime, "{}")
+}
+
+/// [`fake_docker`] whose `docker info` lists `runtimes` (JSON, without single quotes) as its
+/// registered runtimes.
+#[cfg(all(test, unix))]
+pub fn fake_docker_with(dir: &std::path::Path, runtime: &str, runtimes: &str) -> Runtime {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join(runtime);
-    let script = format!("#!/bin/sh\n[ \"$1\" = info ] && echo {runtime}\nexit 0\n");
+    let script = format!(
+        "#!/bin/sh\n[ \"$1\" = info ] && case \"$3\" in\n  *Runtimes*) echo '{runtimes}' ;;\n  \
+         *) echo {runtime} ;;\nesac\nexit 0\n"
+    );
     std::fs::write(&bin, script).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     Runtime {
@@ -2050,6 +2098,23 @@ pub fn fake_docker(dir: &std::path::Path, runtime: &str) -> Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flag_is_read_in_each_form_runsc_takes() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let open = ["open", "all"];
+        assert!(has_flag(&args(&["--host-uds=open"]), "host-uds", &open));
+        assert!(has_flag(&args(&["-host-uds=all"]), "host-uds", &open));
+        assert!(has_flag(
+            &args(&["--debug", "--host-uds", "open"]),
+            "host-uds",
+            &open
+        ));
+        assert!(!has_flag(&args(&["--host-uds=none"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["--host-uds"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["host-uds=open"]), "host-uds", &open));
+        assert!(!has_flag(&args(&["--host-udsx=open"]), "host-uds", &open));
+    }
 
     #[test]
     fn starts_are_read_by_name_from_each_runtimes_listing() {

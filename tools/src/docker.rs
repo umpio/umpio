@@ -123,18 +123,22 @@ const SYSTEM_BUNDLES: [&str; 3] = [
 /// file to bind onto where none is, which a build step's layer would keep anywhere else.
 const INNER_BUNDLE: &str = "/dev/umpio-ca-bundle.pem";
 
+/// The most of an image's own CA bundle that goes into the one its containers get.
+const IMAGE_BUNDLE_CAP: u64 = 4 << 20;
+
 /// `spec` with the env's CA bundle: bound read-only at [`INNER_BUNDLE`], and the variables
 /// that name it where the image sets none. Outside a build, also over each system bundle the
-/// image holds as a file (`holds`), for clients that read only that, and over a file the
-/// image's own CA variable names (curl's image sets its own bundle); a build step keeps its
-/// own, as a bind there makes `update-ca-certificates` fail (a rename onto a mount point).
+/// image holds, for clients that read only that, and over a file the image's own CA variable
+/// names (curl's image sets its own bundle), each from the file `source` gives for it: the
+/// image's roots and the env's, or none where the image holds no such file. A build step keeps
+/// its own, as a bind there makes `update-ca-certificates` fail (a rename onto a mount point).
 /// False when the spec isn't one to change.
-fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool {
-    let bind = |at: &str| {
+fn with_ca(spec: &mut Value, build: bool, source: impl Fn(&str) -> Option<String>) -> bool {
+    let bind = |at: &str, from: &str| {
         json!({
             "destination": at,
             "type": "bind",
-            "source": shared::CA_BUNDLE,
+            "source": from,
             "options": ["rbind", "ro", "nosuid", "nodev"],
         })
     };
@@ -151,10 +155,10 @@ fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool 
         .filter(|(name, at)| shared::CA_VARS.contains(name) && at.starts_with('/'))
         .map(|(_, at)| at.to_string())
         .collect();
-    let mut at = vec![INNER_BUNDLE];
+    let mut at = Vec::new();
     if !build {
-        at.extend(SYSTEM_BUNDLES.into_iter().filter(|p| holds(p)));
-        at.extend(own.iter().map(String::as_str).filter(|p| holds(p)));
+        at.extend(SYSTEM_BUNDLES);
+        at.extend(own.iter().map(String::as_str));
     }
     let Some(mounts) = o
         .entry("mounts")
@@ -164,9 +168,14 @@ fn with_ca(spec: &mut Value, build: bool, holds: impl Fn(&str) -> bool) -> bool 
         return false;
     };
     let taken = |p: &str, m: &[Value]| m.iter().any(|m| m["destination"] == p);
+    if !taken(INNER_BUNDLE, mounts) {
+        mounts.push(bind(INNER_BUNDLE, shared::CA_BUNDLE));
+    }
     for p in at {
-        if !taken(p, mounts) {
-            mounts.push(bind(p));
+        if !taken(p, mounts)
+            && let Some(from) = source(p)
+        {
+            mounts.push(bind(p, &from));
         }
     }
     let Some(env) = o
@@ -201,9 +210,9 @@ fn add_ca(args: &[String]) {
     let Some(bundle) = bundle_of(args) else {
         return;
     };
-    if !Path::new(shared::CA_BUNDLE).is_file() {
+    let Ok(env_ca) = std::fs::read(shared::CA_BUNDLE) else {
         return;
-    }
+    };
     let file = bundle.join("config.json");
     let Some(mut spec) = std::fs::read(&file)
         .ok()
@@ -213,12 +222,16 @@ fn add_ca(args: &[String]) {
     };
     let spec = &mut spec;
     let root = rootfs(spec, &bundle);
-    let holds = |p: &str| {
-        root.as_ref().is_some_and(|r| {
-            std::fs::symlink_metadata(r.join(p.trim_start_matches('/'))).is_ok_and(|m| m.is_file())
-        })
+    let dir = std::fs::canonicalize(&bundle).ok();
+    let made = std::cell::Cell::new(0);
+    let source = |p: &str| {
+        let image = merged(root.as_deref()?, p, &env_ca)?;
+        let out = dir.as_ref()?.join(format!("umpio-ca-{}.pem", made.get()));
+        std::fs::write(&out, image).ok()?;
+        made.set(made.get() + 1);
+        out.to_str().map(String::from)
     };
-    if !with_ca(spec, build_step(&bundle), holds) {
+    if !with_ca(spec, build_step(&bundle), source) {
         return;
     }
     let Ok(text) = serde_json::to_vec(spec) else {
@@ -228,6 +241,23 @@ fn add_ca(args: &[String]) {
     if std::fs::write(&next, text).is_ok() && std::fs::rename(&next, &file).is_err() {
         let _ = std::fs::remove_file(&next);
     }
+}
+
+/// The image's CA bundle at `path` in its root `root` (its links followed in the root, as the
+/// container would) and then the env's (`env_ca`): none where that is no file, or over
+/// [`IMAGE_BUNDLE_CAP`]. The image's roots stay, for a CA of its own.
+fn merged(root: &Path, path: &str, env_ca: &[u8]) -> Option<Vec<u8>> {
+    let at = in_root(root, path)?;
+    let m = std::fs::symlink_metadata(&at).ok()?;
+    if !m.is_file() || m.len() > IMAGE_BUNDLE_CAP {
+        return None;
+    }
+    let mut text = std::fs::read(&at).ok()?;
+    if !text.is_empty() && !text.ends_with(b"\n") {
+        text.push(b'\n');
+    }
+    text.extend_from_slice(env_ca);
+    Some(text)
 }
 
 /// The program a container of `bundle` starts, with its spec `spec`: its first argument, found
@@ -928,8 +958,9 @@ mod tests {
             "process": { "env": ["PATH=/bin", "SSL_CERT_FILE=/own.pem"] },
             "mounts": [{ "destination": "/proc", "type": "proc", "source": "proc" }],
         });
-        let holds = |p: &str| p == "/etc/ssl/certs/ca-certificates.crt";
-        assert!(with_ca(&mut spec, false, holds));
+        let source =
+            |p: &str| (p == "/etc/ssl/certs/ca-certificates.crt").then(|| "/merged.pem".into());
+        assert!(with_ca(&mut spec, false, source));
         let at: Vec<&str> = spec["mounts"]
             .as_array()
             .unwrap()
@@ -952,11 +983,12 @@ mod tests {
         assert_eq!(env.len(), 2 + shared::CA_VARS.len() - 1);
         // Run again, nothing is added twice.
         let before = spec.clone();
-        assert!(with_ca(&mut spec, false, holds));
+        assert!(with_ca(&mut spec, false, source));
         assert_eq!(spec, before);
         let bind = &spec["mounts"][1];
         assert_eq!(bind["source"], shared::CA_BUNDLE);
         assert_eq!(bind["options"], json!(["rbind", "ro", "nosuid", "nodev"]));
+        assert_eq!(spec["mounts"][2]["source"], "/merged.pem");
     }
 
     #[test]
@@ -969,7 +1001,9 @@ mod tests {
         };
         let at = |build: bool| {
             let mut s = spec();
-            assert!(with_ca(&mut s, build, |p| p != "/etc/ssl/certs/ca-certificates.crt"));
+            let source =
+                |p: &str| (p != "/etc/ssl/certs/ca-certificates.crt").then(|| format!("{p}.m"));
+            assert!(with_ca(&mut s, build, source));
             let mounts: Vec<String> = s["mounts"]
                 .as_array()
                 .unwrap()
@@ -996,14 +1030,41 @@ mod tests {
     #[test]
     fn a_build_step_keeps_its_system_bundle() {
         let mut spec = json!({ "root": { "path": "/r" }, "process": {} });
-        assert!(with_ca(&mut spec, true, |_| true));
+        assert!(with_ca(&mut spec, true, |p| Some(p.into())));
         assert_eq!(spec["mounts"].as_array().unwrap().len(), 1);
         assert_eq!(spec["mounts"][0]["destination"], INNER_BUNDLE);
         assert_eq!(
             spec["process"]["env"].as_array().unwrap().len(),
             shared::CA_VARS.len()
         );
-        assert!(!with_ca(&mut json!([]), false, |_| true));
+        assert!(!with_ca(&mut json!([]), false, |p| Some(p.into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_images_bundle_keeps_its_roots_and_gets_the_envs() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let r = root.path();
+        std::fs::create_dir_all(r.join("etc/pki/ca-trust/extracted/pem")).unwrap();
+        std::fs::create_dir_all(r.join("etc/pki/tls/certs")).unwrap();
+        std::fs::write(r.join("etc/pki/ca-trust/extracted/pem/tls.pem"), "IMAGE").unwrap();
+        // UBI's bundle is a link, absolute, resolved in the image's root.
+        symlink(
+            "/etc/pki/ca-trust/extracted/pem/tls.pem",
+            r.join("etc/pki/tls/certs/ca-bundle.crt"),
+        )
+        .unwrap();
+        let got = merged(r, "/etc/pki/tls/certs/ca-bundle.crt", b"ENV\n").unwrap();
+        assert_eq!(got, b"IMAGE\nENV\n");
+        // A link out of the root stays in it; a folder or a missing file is no bundle.
+        symlink("/../../../etc/hosts", r.join("etc/ssl.pem")).unwrap();
+        assert_eq!(merged(r, "/etc/ssl.pem", b"ENV"), None);
+        assert_eq!(merged(r, "/etc/pki", b"ENV"), None);
+        assert_eq!(merged(r, "/etc/none.pem", b"ENV"), None);
+        let big = vec![b'x'; IMAGE_BUNDLE_CAP as usize + 1];
+        std::fs::write(r.join("etc/big.pem"), big).unwrap();
+        assert_eq!(merged(r, "/etc/big.pem", b"ENV"), None);
     }
 
     #[test]

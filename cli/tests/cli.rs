@@ -695,6 +695,15 @@ fn docker_is_turned_on_where_it_runs_and_off_by_its_own_command() {
     let file = h.read_env("web");
     assert!(file.contains("docker = true"), "{file}");
     assert!(file.contains("\"docker-hub\""), "{file}");
+    // Nor sudo off while Docker is on.
+    let out = h.run(&["sudo", "off", "-e", "web"]);
+    assert_eq!(out.code, 1, "{}", out.all());
+    assert!(
+        flat(&out.stderr).contains("`umpio docker off -e web` first"),
+        "{}",
+        out.all()
+    );
+    assert!(!h.read_env("web").contains("sudo"), "{}", h.read_env("web"));
 
     let off = h.ok(&["docker", "off", "-e", "web"]).stdout;
     assert!(off.contains("env `web` has no Docker inside"), "{off}");
@@ -791,6 +800,38 @@ fn a_container_made_the_other_way_is_named_for_a_recreate_in_both_directions() {
     assert!(
         text.contains(&format!("docker off after `{recreate}`")),
         "{text}"
+    );
+}
+
+#[test]
+fn init_with_docker_is_refused_before_it_writes_where_docker_cant_run() {
+    let h = Home::new();
+    let dir = h.home().join("web");
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.display().to_string();
+    let refused = |args: &[&str]| {
+        let out = h.run(args);
+        assert_eq!(out.code, 1, "{}", out.all());
+        assert!(!h.dir.path().join("umpio/config/envs/web.toml").exists());
+        flat(&out.stderr)
+    };
+    // Docker without Sysbox.
+    let said = refused(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(said.contains("only under Sysbox"), "{said}");
+    assert!(said.contains("leave out `--docker`"), "{said}");
+    h.stub(&STUB.replace("  ps) ;;", "  ps) ;;\n  info) echo sysbox-runc ;;"));
+    // config.toml's sudo off (`--no-sudo` can't go with `--docker`).
+    let global = h.dir.path().join("umpio/config/config.toml");
+    let text = std::fs::read_to_string(&global).unwrap();
+    std::fs::write(&global, format!("{text}sudo = false\n")).unwrap();
+    let said = refused(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(said.contains("would have sudo off"), "{said}");
+    std::fs::write(&global, text).unwrap();
+    h.ok(&["init", &dir, "--docker", "--yes", "--no-up"]);
+    assert!(
+        h.read_env("web").contains("docker = true"),
+        "{}",
+        h.read_env("web")
     );
 }
 

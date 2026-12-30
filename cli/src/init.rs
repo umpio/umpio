@@ -504,6 +504,29 @@ pub fn propose(paths: &Paths, o: &InitOpts) -> Result<Proposal> {
     Ok(p)
 }
 
+/// `--docker` can run in the proposed env, before its file is written: not with sudo off
+/// (config.toml's or its umpio.toml's), and not where `env::docker_refused` says.
+fn docker_runs(ctx: &Ctx, p: &Proposal) -> Result<()> {
+    if p.sudo_off {
+        bail!(
+            "env `{}` would have sudo off, and Docker's socket is root in the env: leave out \
+             `--docker`",
+            p.name
+        );
+    }
+    let mut effective = p.cfg.clone();
+    if let Some((_, pc)) = &p.project {
+        project::layer(&mut effective, pc);
+    }
+    match env::docker_refused(ctx, &p.name, &effective) {
+        Some(why) => bail!(
+            "env `{}` can't have Docker on: {why}, or leave out `--docker`",
+            p.name
+        ),
+        None => Ok(()),
+    }
+}
+
 /// The proposed config compiles, with the folder's umpio.toml layered in.
 fn check(p: &Proposal) -> Result<()> {
     let mut effective = p.cfg.clone();
@@ -985,6 +1008,9 @@ pub fn init(mut o: InitOpts) -> Result<ExitCode> {
         crate::wizard::customize(&mut p)?;
         check(&p)?;
         println!();
+    }
+    if p.cfg.docker == Some(true) {
+        docker_runs(&ctx, &p)?;
     }
     print_proposal(&p, &o.credentials, interactive);
     // This command line with `--yes`: what creates it without the question.

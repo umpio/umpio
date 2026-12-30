@@ -384,12 +384,17 @@ on a Linux host, unless gVisor is registered and the env sets `oci_runtime = "ru
 `container` every container is a VM, and the dev VM's only link is a tun device to its gate.
 
 Root in the dev container holds podman's default capabilities only, on every runtime, so it
-can't open raw sockets or make device nodes. Every runtime adds the capability for its tun
-device, which works in the dev container's own network namespace, and Docker adds sudo's audit
-capability. In umpio's VM a policy module of umpio's lets SELinux's `container_t` open the tun
-device, which only the gate and the dev container are given. On a Linux host that enforces
-SELinux, umpio leaves the policy as it is, so the gate and a dev container under
-`isolation = "container"` run as `container_engine_t`, which is looser. With `sudo = false` (podman and Docker) the env's user has no way to
+can't open raw sockets or make device nodes. Every runtime adds `NET_ADMIN` for its tun device,
+and Docker adds sudo's audit capability. `NET_ADMIN` acts only in the dev container's own
+network namespace, which holds its loopback and the tun device and reaches nothing but the gate.
+It still lets root use kernel code that other containers' root can't: under
+`isolation = "container"`, netfilter and routing in the kernel of umpio's VM, for that
+namespace; under gVisor, gVisor's netstack; on Apple's `container`, the dev VM's own kernel. In
+umpio's VM a policy module of umpio's lets SELinux's `container_t` open the tun device, which
+only the gate and the dev container are given. On a Linux host that enforces SELinux, umpio
+leaves the policy as it is, so the gate, the vault and a dev container under
+`isolation = "container"` run as `container_engine_t`, which is looser. With `sudo = false`
+(podman and Docker) the env's user has no way to
 root, because there is no sudo rule and the container runs with `no-new-privileges`. What umpio
 runs as root starts in root's own environment ([sudo](docs/configuration.md#sudo)), and the
 self-test fails an env where the user can change root's programs. An approved install runs its

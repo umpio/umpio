@@ -53,8 +53,8 @@ names the image's platform and the env's.
 
 Every container gets the env's CA bundle and the variables that tools read it from
 (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE` and others), so HTTPS through the
-gate verifies. A running container also gets the bundle over its image's system store, and over
-a bundle file the image names in one of those variables itself.
+gate verifies. A running container's system store, and a bundle file its image names in one of
+those variables itself, also hold the env's CA, after the image's own.
 
 A build step gets only the variables, so that nothing of umpio's lands in the image. A tool
 there that reads only the system store, such as apt from an `https` source, can't verify the
@@ -84,9 +84,9 @@ never removes a volume, so `docker system prune` inside the env gives the space 
 
 Without Sysbox, Docker gives a container no user namespace of its own, so a daemon inside an
 env would need a privileged container, which is root in Docker's VM. umpio stops running envs
-on such a Docker in 0.10, and `umpio setup` offers it only to a machine already on it. To move,
-run `umpio setup --runtime podman` (or `container` on macOS 26), then bring each env over
-([moving an env](moving-envs.md)).
+on such a Docker in 0.10, and `umpio setup` offers it only to a machine already on it. To move
+to podman (or `container` on macOS 26), export each env before you set up the new runtime,
+which can't read the old one's volumes ([to another runtime](moving-envs.md#to-another-runtime)).
 
 ## What changes in a Docker env
 

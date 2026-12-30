@@ -1050,6 +1050,14 @@ fn container_lines(cfg: &EnvConfig, line: &mut impl FnMut(&str, String)) {
         Some(false) => line("sudo", "off: no root for its user".into()),
         None => {}
     }
+    match cfg.docker {
+        Some(true) => line(
+            "docker",
+            "ON: a daemon in the env, with every capability inside its isolation".into(),
+        ),
+        Some(false) => line("docker", "off, whatever config.toml says".into()),
+        None => {}
+    }
     if let Some(r) = &cfg.resources.oci_runtime {
         line(
             "runtime",
@@ -1648,6 +1656,7 @@ mod tests {
 image = "ghcr.io/acme/img"
 isolation = "container"
 sudo = true
+docker = true
 uses = ["work"]
 ports = [5173]
 [egress]
@@ -1689,6 +1698,7 @@ NPM_TOKEN = "env:NPM_TOKEN"
             "git-1",
             "CONTAINER: no gVisor",
             "ON: its user may become root, whatever config.toml says",
+            "ON: a daemon in the env, with every capability inside its isolation",
             "ghcr.io/acme/img (pulled outside the gate",
             "5173 (published on 127.0.0.1",
             "upload.example (WRITE)",

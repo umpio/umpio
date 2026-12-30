@@ -487,6 +487,25 @@ fn runsc_of(script: &str) -> Option<&str> {
         .next()
 }
 
+/// The gVisor release of the runsc umpio's wrapper on this machine at `wrapper` runs, as
+/// `runsc --version` says it (`runsc version release-20261229.0`).
+pub fn local_release(wrapper: &Path) -> Option<String> {
+    let script = std::fs::read_to_string(wrapper).ok()?;
+    let out = std::process::Command::new(runsc_of(&script)?)
+        .arg("--version")
+        .output()
+        .ok()?;
+    release_of(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// The release `runsc --version` printed `version` names.
+fn release_of(version: &str) -> Option<String> {
+    let release = version
+        .split_whitespace()
+        .find_map(|w| w.strip_prefix("release-"))?;
+    (!release.is_empty()).then(|| release.to_string())
+}
+
 /// Write umpio's wrappers on this machine beside the plain one at `plain`, around the `runsc`
 /// at `runsc`, where they differ.
 pub fn local_wrappers(plain: &Path, runsc: &str) -> Result<()> {
@@ -1021,6 +1040,14 @@ fn shares_entry(config: &Value) -> Option<&Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_runsc_release_is_read_from_its_version() {
+        let v = "runsc version release-20261229.0\nspec: 1.2.0\n";
+        assert_eq!(super::release_of(v).as_deref(), Some("20261229.0"));
+        assert_eq!(super::release_of("runsc version 0.0.0\n"), None);
+        assert_eq!(super::release_of("release-"), None);
+    }
+
     /// What `subordinate_ids_script` runs in a VM whose `/etc/subuid` reads `current`, with
     /// stand-ins for the commands it calls.
     #[cfg(unix)]

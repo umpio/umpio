@@ -111,8 +111,11 @@ out of an `eth0`.
   a Docker env under crun (`container_engine_t`) may not `connectto` the gate's `container_t`
   socket [M]. umpio's VM gets a policy module of umpio's with exactly those two rules
   (`machine::TUN_POLICY`). A Linux host can't take a module without root, and the boolean that
-  would do (`container_use_devices`) opens every device to every container, so there the gate
-  and crun devs run as `container_engine_t`, which reaches the tun and each other's sockets [M].
+  would do (`container_use_devices`) opens every device to every container, so there the gate,
+  the vault and crun devs run as `container_engine_t`, which reaches the tun and each other's
+  sockets: it may `connectto` only a socket of its own type, and the gate connects to the
+  vault's. On Fedora CoreOS 45, enforcing, crun, gVisor and Docker envs (crun and gVisor) all
+  start, reach the vault and leave no AVC denial [M, 2026-12-30].
 - **Throughput** over the link, with iperf3 (dev to gate / gate to dev) [M, 2026-12-17]:
 
   | Dev container | MTU 1400           | MTU 65000            | a bridge, for scale  |
@@ -302,11 +305,15 @@ the env's CA) at `/dev/umpio-ca-bundle.pem`, in the container's `/dev` tmpfs, an
 of `shared::CA_VARS` that name it where the image sets none, then runs runc. A spec it can't
 read is passed on untouched.
 
-- **Outside a build**, the bundle is also bound over each system bundle the image holds as a
-  file (`/etc/ssl/certs/ca-certificates.crt`, and the Red Hat and Alpine ones), for clients
-  that read only that, and over a file the image's own CA variable names: curl's image sets
-  `CURL_CA_BUNDLE=/cacert.pem`, which kept it from verifying the gate [M]. Inside an env every
-  inspected request is signed by the env's CA, so the image's own roots are of no use there.
+- **Outside a build**, each system bundle the image holds (`/etc/ssl/certs/ca-certificates.crt`,
+  and the Red Hat and Alpine ones, links followed in the image's root, as Fedora's and UBI's
+  are links [M, 2026-12-30]) gets a
+  bind of its own roots followed by the env's bundle, for clients that read only that, and so
+  does a file the image's own CA variable names: curl's image sets
+  `CURL_CA_BUNDLE=/cacert.pem`, which kept it from verifying the gate [M]. The image's roots
+  stay for a CA of its own, such as a company's in a base image. The merged files are written
+  into the container's bundle folder, which goes with the container; an image bundle over
+  4 MiB is left as it is.
 - **A build step** (one of BuildKit's bundles) keeps its system bundle: a bind there makes
   `apt-get install ca-certificates` fail, on a rename onto a mount point [M, experiment 6].
   The bundle goes in `/dev` because runc makes a file to bind onto where none is, which a build
